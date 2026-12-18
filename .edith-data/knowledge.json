@@ -1,0 +1,57 @@
+{
+  "sources": [
+    {
+      "id": "src-1797509010815-pejk",
+      "name": "Stark Suit Spec",
+      "kind": "note",
+      "locator": "note://1797509010815",
+      "status": "synced",
+      "itemsSynced": 1,
+      "chunkCount": 1,
+      "cursor": "sync-1797509010815",
+      "lastSyncAt": 1797509010815,
+      "createdAt": 1797509010815
+    },
+    {
+      "id": "src-edith-core",
+      "name": "E.D.I.T.H. Architecture Brief",
+      "kind": "note",
+      "locator": "builtin://architecture-brief",
+      "status": "synced",
+      "itemsSynced": 1,
+      "chunkCount": 2,
+      "cursor": "rev-1797508906304",
+      "lastSyncAt": 1797508906304,
+      "createdAt": 1797508906304
+    }
+  ],
+  "chunks": [
+    {
+      "id": "chk-src-1797509010815-pejk-0-8sd",
+      "sourceId": "src-1797509010815-pejk",
+      "sourceName": "Stark Suit Spec",
+      "index": 0,
+      "text": "Mark LXXXV nanotech armor uses arc reactor telemetry and E.D.I.T.H. optical HUD.",
+      "tokens": 20,
+      "createdAt": 1797509010815
+    },
+    {
+      "id": "chk-src-edith-core-0",
+      "sourceId": "src-edith-core",
+      "sourceName": "E.D.I.T.H. Architecture Brief",
+      "index": 0,
+      "text": "E.D.I.T.H. (Even Dead, I'm The Hero) combines the OpenUltron multi-agent architecture with an interactive Neural Voice HUD (Orb Standby + Sentinel 3D Awaken Mode). Inference runs independently across NVIDIA NIM (Nemotron 3.5 Lightning / Bolt / SystemOne decision-8b), Google Gemini (Flash Lite / Hydrogen / 3.5 Transcribe STT / 3.8 TTS), or a configured Ollama gateway. Safety guardrails redact API keys, OTPs, and Luhn-valid cards before model inference, and high-risk actions pause in the Approval Bell.",
+      "tokens": 127,
+      "createdAt": 1797508906304
+    },
+    {
+      "id": "chk-src-edith-core-1",
+      "sourceId": "src-edith-core",
+      "sourceName": "E.D.I.T.H. Architecture Brief",
+      "index": 1,
+      "text": "cards before model inference, and high-risk actions pause in the Approval Bell. Connected channels include Slack Socket Mode (@EDITH / /edith) and Telegram Bot Channel, while the Data Sources Knowledge Store indexes notes, files, web pages, and GitHub repositories for instant retrieval.",
+      "tokens": 72,
+      "createdAt": 1797508906304
+    }
+  ]
+}

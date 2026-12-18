@@ -1,0 +1,6 @@
+{
+  "name": "E.D.I.T.H.",
+  "description": "Tactical neural voice & workspace AI assistant featuring a live WebGL2 Neural Orb and Sentinel 3D HUD, vision mode, autonomous agents, memory vault, safety redaction, approval gates, and Gemini-powered voice & reasoning.",
+  "requestFramePermissions": ["microphone", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

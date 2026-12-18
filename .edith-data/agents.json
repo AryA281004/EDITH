@@ -1,0 +1,252 @@
+{
+  "agents": [
+    {
+      "id": "agent-researcher",
+      "name": "Deep Researcher",
+      "templateId": "deep-researcher",
+      "role": "Intelligence & Knowledge Synthesis",
+      "status": "idle",
+      "enginePreference": "auto",
+      "model": "auto",
+      "systemPrompt": "You are E.D.I.T.H. Deep Research Agent. Synthesize verified facts from the Knowledge Store and live tools cleanly with actionable takeaways.",
+      "tools": [
+        "search_knowledge",
+        "wiki_lookup",
+        "fetch_webpage",
+        "github_lookup"
+      ],
+      "schedule": "manual",
+      "useKnowledgeStore": true,
+      "summaryMemory": "",
+      "lastOutput": "",
+      "lastRunAt": null,
+      "runCount": 0,
+      "avgLatencyMs": 0,
+      "createdAt": 1797508906305
+    },
+    {
+      "id": "agent-code",
+      "name": "Code & Repo Analyst",
+      "templateId": "code-reviewer",
+      "role": "Repository Telemetry & Engineering Review",
+      "status": "idle",
+      "enginePreference": "auto",
+      "model": "auto",
+      "systemPrompt": "You are E.D.I.T.H. Engineering Analyst. Inspect repositories, evaluate trade-offs, and provide concrete architectural guidance.",
+      "tools": [
+        "github_lookup",
+        "search_knowledge",
+        "fetch_webpage",
+        "calculate"
+      ],
+      "schedule": "manual",
+      "useKnowledgeStore": true,
+      "summaryMemory": "",
+      "lastOutput": "",
+      "lastRunAt": null,
+      "runCount": 0,
+      "avgLatencyMs": 0,
+      "createdAt": 1797508906305
+    },
+    {
+      "id": "agent-security",
+      "name": "Security Posture Auditor",
+      "templateId": "security-auditor",
+      "role": "Defensive Reconnaissance & Policy Guard",
+      "status": "idle",
+      "enginePreference": "auto",
+      "model": "auto",
+      "systemPrompt": "You are E.D.I.T.H. Security Auditor. Focus on defensive posture, TLS/HSTS/CSP compliance, and least-privilege recommendations.",
+      "tools": [
+        "security_recon_scan",
+        "search_knowledge",
+        "run_system_check"
+      ],
+      "schedule": "manual",
+      "useKnowledgeStore": true,
+      "summaryMemory": "",
+      "lastOutput": "",
+      "lastRunAt": null,
+      "runCount": 0,
+      "avgLatencyMs": 0,
+      "createdAt": 1797508906305
+    },
+    {
+      "id": "agent-ops",
+      "name": "Ops & Briefing Operative",
+      "templateId": "monitor-operative",
+      "role": "Daily Telemetry, Markets & Schedule Ops",
+      "status": "idle",
+      "enginePreference": "auto",
+      "model": "auto",
+      "systemPrompt": "You are E.D.I.T.H. Operations Operative. Deliver crisp, high-signal operational briefings covering schedule, environment, and market telemetry.",
+      "tools": [
+        "get_weather",
+        "get_market_price",
+        "get_calendar_events",
+        "list_reminders",
+        "run_system_check"
+      ],
+      "schedule": "0 9 * * *",
+      "useKnowledgeStore": true,
+      "summaryMemory": "",
+      "lastOutput": "",
+      "lastRunAt": null,
+      "runCount": 0,
+      "avgLatencyMs": 0,
+      "createdAt": 1797508906305
+    }
+  ],
+  "traces": [],
+  "skills": [
+    {
+      "id": "skill-daily-digest",
+      "name": "daily-digest",
+      "category": "productivity",
+      "description": "Compiles calendar events, pending reminders, system health, and recent memories into an executive brief.",
+      "promptTemplate": "Compile a crisp daily tactical digest from my calendar, pending reminders, system status, and stored memories. Focus: {{input}}",
+      "preferredTools": [
+        "get_calendar_events",
+        "list_reminders",
+        "recall_memories",
+        "run_system_check"
+      ],
+      "builtin": true,
+      "usageCount": 0,
+      "lastRunAt": null
+    },
+    {
+      "id": "skill-topic-research",
+      "name": "topic-research",
+      "category": "research",
+      "description": "Researches a topic using Wikipedia, Knowledge Store chunks, and GitHub repositories.",
+      "promptTemplate": "Research \"{{input}}\" thoroughly using Knowledge Store documents, Wikipedia, and GitHub if relevant. Present key findings.",
+      "preferredTools": [
+        "search_knowledge",
+        "wiki_lookup",
+        "github_lookup"
+      ],
+      "builtin": true,
+      "usageCount": 0,
+      "lastRunAt": null
+    },
+    {
+      "id": "skill-web-summarize",
+      "name": "web-summarize",
+      "category": "research",
+      "description": "Fetches a public URL and extracts a concise structured summary and action items.",
+      "promptTemplate": "Fetch and summarize the public webpage {{input}}, extracting core takeaways and key facts.",
+      "preferredTools": [
+        "fetch_webpage",
+        "ingest_knowledge"
+      ],
+      "builtin": true,
+      "usageCount": 0,
+      "lastRunAt": null
+    },
+    {
+      "id": "skill-security-scan",
+      "name": "security-scan",
+      "category": "security",
+      "description": "Stages an approval-gated HTTP security header & TLS posture inspection on a target domain.",
+      "promptTemplate": "Run a defensive security posture check on {{input}} and summarize any missing headers or risks.",
+      "preferredTools": [
+        "security_recon_scan",
+        "search_knowledge"
+      ],
+      "builtin": true,
+      "usageCount": 0,
+      "lastRunAt": null
+    },
+    {
+      "id": "skill-knowledge-extract",
+      "name": "knowledge-extract",
+      "category": "engineering",
+      "description": "Searches indexed data sources and extracts structured facts into long-term memory.",
+      "promptTemplate": "Search the Knowledge Store for \"{{input}}\" and extract the most important facts clearly.",
+      "preferredTools": [
+        "search_knowledge",
+        "remember_fact"
+      ],
+      "builtin": true,
+      "usageCount": 0,
+      "lastRunAt": null
+    }
+  ],
+  "workflows": [
+    {
+      "id": "wf-morning-brief",
+      "name": "Morning Tactical Briefing",
+      "description": "Checks live diagnostics & knowledge vault, synthesizes an executive summary, and archives an action log.",
+      "nodes": [
+        {
+          "id": "step_system",
+          "label": "System & Schedule Check",
+          "kind": "tool_call",
+          "target": "run_system_check",
+          "promptTemplate": "{}",
+          "dependsOn": []
+        },
+        {
+          "id": "step_knowledge",
+          "label": "Query Knowledge Vault",
+          "kind": "knowledge_search",
+          "target": "knowledge",
+          "promptTemplate": "{{input}}",
+          "dependsOn": []
+        },
+        {
+          "id": "step_brief",
+          "label": "Synthesize Briefing",
+          "kind": "agent_run",
+          "target": "agent-ops",
+          "promptTemplate": "Generate a crisp briefing for \"{{input}}\". System snapshot: {{step_system}}. Knowledge hits: {{step_knowledge}}.",
+          "dependsOn": [
+            "step_system",
+            "step_knowledge"
+          ]
+        }
+      ],
+      "lastRunAt": null,
+      "runCount": 0
+    },
+    {
+      "id": "wf-intel-pipeline",
+      "name": "Intel Recon & Archive Pipeline",
+      "description": "Searches indexed sources, runs the Deep Researcher agent, and saves key findings to memory.",
+      "nodes": [
+        {
+          "id": "gather_docs",
+          "label": "Retrieve Indexed Context",
+          "kind": "knowledge_search",
+          "target": "knowledge",
+          "promptTemplate": "{{input}}",
+          "dependsOn": []
+        },
+        {
+          "id": "analyze",
+          "label": "Deep Research Synthesis",
+          "kind": "agent_run",
+          "target": "agent-researcher",
+          "promptTemplate": "Investigate \"{{input}}\" with stored context: {{gather_docs}}",
+          "dependsOn": [
+            "gather_docs"
+          ]
+        },
+        {
+          "id": "archive_memory",
+          "label": "Archive Key Insight",
+          "kind": "tool_call",
+          "target": "remember_fact",
+          "promptTemplate": "Workflow intel on {{input}}: {{analyze}}",
+          "dependsOn": [
+            "analyze"
+          ]
+        }
+      ],
+      "lastRunAt": null,
+      "runCount": 0
+    }
+  ],
+  "workflowRuns": []
+}

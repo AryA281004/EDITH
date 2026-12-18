@@ -1,0 +1,708 @@
+{
+  "bootedAt": 1797490289024,
+  "memories": [
+    {
+      "id": "mem-1",
+      "text": "E.D.I.T.H. neural HUD supports WebGL2 particle rendering, Vision mode, Pilot mode, and Voiceprint lock.",
+      "category": "system",
+      "createdAt": 1797486689024
+    },
+    {
+      "id": "mem-2",
+      "text": "Sensitive credentials, OTPs, and Luhn-valid card numbers are redacted locally before model inference.",
+      "category": "security",
+      "createdAt": 1797488489024
+    },
+    {
+      "id": "mem-3",
+      "text": "Outbound emails, webhooks, and security recon scans require explicit operator approval via the Approval Bell.",
+      "category": "policy",
+      "createdAt": 1797489389024
+    }
+  ],
+  "reminders": [
+    {
+      "id": "rem-1",
+      "title": "Review daily telemetry & agent task digest",
+      "dueAt": 1797492989024,
+      "status": "fired",
+      "createdAt": 1797489689024
+    }
+  ],
+  "calendar": [
+    {
+      "id": "cal-1",
+      "title": "Architecture Sync & Orbital Telemetry Check",
+      "startTime": "10:00",
+      "endTime": "10:45",
+      "date": "2026-12-17",
+      "location": "Tactical Briefing Room"
+    },
+    {
+      "id": "cal-2",
+      "title": "Security Posture & Redaction Audit",
+      "startTime": "14:30",
+      "endTime": "15:15",
+      "date": "2026-12-17",
+      "location": "Lab Console"
+    },
+    {
+      "id": "cal-1797490985509",
+      "title": "Convocation day",
+      "startTime": "09:00",
+      "endTime": "17:00",
+      "date": "2026-12-17"
+    },
+    {
+      "id": "cal-1797490985858",
+      "title": "Convocation day",
+      "startTime": "09:00",
+      "endTime": "17:00",
+      "date": "2026-12-17"
+    }
+  ],
+  "drafts": [],
+  "actions": [
+    {
+      "id": "act-1797575197666-50uo",
+      "ts": 1797575197,
+      "channel": "hud",
+      "tool": "run_system_check",
+      "args": "{}",
+      "result": "{\"cpu\":14,\"cpuHeadroom\":86,\"ram_used\":1.4,\"ram_total\":4,\"ram_pct\":35,\"memoryFree\":65,\"diskFree\":99,\"brainLink\":100,\"brainSpeed\":62,\"health\":84,\"uptime_s\":84908,\"reply_ms\":2971,\"totalCalls\":51,\"hostArch\":\"linux · x64\",\"cpuModel\":\"unknown\",\"model\":\"nvidia/nemotron-3.5-lightning-30b-a3b\",\"providers\":{\"nvidia\":true,\"gemini\":true},\"appsArmed\":12,\"appsTotal\":12,\"memoriesCount\":3,\"remindersPending\":0,\"ac",
+      "redacted": false
+    },
+    {
+      "id": "act-1797575165958-s1ig",
+      "ts": 1797575165,
+      "channel": "hud",
+      "tool": "run_system_check",
+      "args": "{}",
+      "result": "{\"cpu\":14,\"cpuHeadroom\":86,\"ram_used\":1,\"ram_total\":4,\"ram_pct\":24,\"memoryFree\":76,\"diskFree\":99,\"brainLink\":100,\"brainSpeed\":62,\"health\":88,\"uptime_s\":84876,\"reply_ms\":3347,\"totalCalls\":50,\"hostArch\":\"linux · x64\",\"cpuModel\":\"unknown\",\"model\":\"nvidia/nemotron-3.5-lightning-30b-a3b\",\"providers\":{\"nvidia\":true,\"gemini\":true},\"appsArmed\":12,\"appsTotal\":12,\"memoriesCount\":3,\"remindersPending\":0,\"acti",
+      "redacted": false
+    },
+    {
+      "id": "act-1797575160128-on2i",
+      "ts": 1797575160,
+      "channel": "slack",
+      "tool": "socket_connected",
+      "args": "{}",
+      "result": "Connected outbound to Slack Socket Mode",
+      "redacted": false
+    },
+    {
+      "id": "act-1797575062209-rowe",
+      "ts": 1797575062,
+      "channel": "hud",
+      "tool": "run_system_check",
+      "args": "{}",
+      "result": "{\"cpu\":14,\"cpuHeadroom\":86,\"ram_used\":1,\"ram_total\":4,\"ram_pct\":24,\"memoryFree\":76,\"diskFree\":99,\"brainLink\":100,\"brainSpeed\":62,\"health\":88,\"uptime_s\":84773,\"reply_ms\":3175,\"totalCalls\":49,\"hostArch\":\"linux · x64\",\"cpuModel\":\"unknown\",\"model\":\"nvidia/nemotron-3.5-lightning-30b-a3b\",\"providers\":{\"nvidia\":true,\"gemini\":true},\"appsArmed\":12,\"appsTotal\":12,\"memoriesCount\":3,\"remindersPending\":0,\"acti",
+      "redacted": false
+    },
+    {
+      "id": "act-1797575013229-y0hs",
+      "ts": 1797575013,
+      "channel": "hud",
+      "tool": "run_system_check",
+      "args": "{}",
+      "result": "{\"cpu\":14,\"cpuHeadroom\":86,\"ram_used\":0.9,\"ram_total\":4,\"ram_pct\":21,\"memoryFree\":79,\"diskFree\":99,\"brainLink\":100,\"brainSpeed\":45,\"health\":89,\"uptime_s\":84724,\"reply_ms\":7021,\"totalCalls\":48,\"hostArch\":\"linux · x64\",\"cpuModel\":\"unknown\",\"model\":\"nvidia/nemotron-3.5-lightning-30b-a3b\",\"providers\":{\"nvidia\":true,\"gemini\":true},\"appsArmed\":12,\"appsTotal\":12,\"memoriesCount\":3,\"remindersPending\":0,\"ac",
+      "redacted": false
+    },
+    {
+      "id": "act-1797574990548-uimg",
+      "ts": 1797574990,
+      "channel": "hud",
+      "tool": "run_system_check",
+      "args": "{}",
+      "result": "{\"cpu\":14,\"cpuHeadroom\":86,\"ram_used\":0.9,\"ram_total\":4,\"ram_pct\":21,\"memoryFree\":79,\"diskFree\":99,\"brainLink\":100,\"brainSpeed\":45,\"health\":89,\"uptime_s\":84701,\"reply_ms\":3878,\"totalCalls\":47,\"hostArch\":\"linux · x64\",\"cpuModel\":\"unknown\",\"model\":\"nvidia/nemotron-3.5-lightning-30b-a3b\",\"providers\":{\"nvidia\":true,\"gemini\":true},\"appsArmed\":12,\"appsTotal\":12,\"memoriesCount\":3,\"remindersPending\":0,\"ac",
+      "redacted": false
+    },
+    {
+      "id": "act-1797574949893-c8gm",
+      "ts": 1797574949,
+      "channel": "hud",
+      "tool": "run_system_check",
+      "args": "{}",
+      "result": "{\"cpu\":14,\"cpuHeadroom\":86,\"ram_used\":1.4,\"ram_total\":4,\"ram_pct\":34,\"memoryFree\":66,\"diskFree\":99,\"brainLink\":100,\"brainSpeed\":98,\"health\":84,\"uptime_s\":84660,\"reply_ms\":1,\"totalCalls\":46,\"hostArch\":\"linux · x64\",\"cpuModel\":\"unknown\",\"model\":\"nvidia/nemotron-3.5-lightning-30b-a3b\",\"providers\":{\"nvidia\":true,\"gemini\":true},\"appsArmed\":12,\"appsTotal\":12,\"memoriesCount\":3,\"remindersPending\":0,\"actio",
+      "redacted": false
+    },
+    {
+      "id": "act-1797574872792-ys3a",
+      "ts": 1797574872,
+      "channel": "slack",
+      "tool": "socket_connected",
+      "args": "{}",
+      "result": "Connected outbound to Slack Socket Mode",
+      "redacted": false
+    },
+    {
+      "id": "act-1797574278352-yf9w",
+      "ts": 1797574278,
+      "channel": "slack",
+      "tool": "socket_connected",
+      "args": "{}",
+      "result": "Connected outbound to Slack Socket Mode",
+      "redacted": false
+    },
+    {
+      "id": "act-1797572360453-pwzh",
+      "ts": 1797572360,
+      "channel": "slack",
+      "tool": "socket_connected",
+      "args": "{}",
+      "result": "Connected outbound to Slack Socket Mode",
+      "redacted": false
+    },
+    {
+      "id": "act-1797572168713-0u13",
+      "ts": 1797572168,
+      "channel": "slack",
+      "tool": "socket_connected",
+      "args": "{}",
+      "result": "Connected outbound to Slack Socket Mode",
+      "redacted": false
+    },
+    {
+      "id": "act-1797571986893-ttjm",
+      "ts": 1797571986,
+      "channel": "slack",
+      "tool": "socket_connected",
+      "args": "{}",
+      "result": "Connected outbound to Slack Socket Mode",
+      "redacted": false
+    },
+    {
+      "id": "act-1797571633903-1783",
+      "ts": 1797571633,
+      "channel": "slack",
+      "tool": "socket_connected",
+      "args": "{}",
+      "result": "Connected outbound to Slack Socket Mode",
+      "redacted": false
+    },
+    {
+      "id": "act-1797571486899-42k8",
+      "ts": 1797571486,
+      "channel": "slack",
+      "tool": "socket_connected",
+      "args": "{}",
+      "result": "Connected outbound to Slack Socket Mode",
+      "redacted": false
+    },
+    {
+      "id": "act-1797530827876-rx51",
+      "ts": 1797530827,
+      "channel": "slack",
+      "tool": "socket_connected",
+      "args": "{}",
+      "result": "Connected outbound to Slack Socket Mode",
+      "redacted": false
+    },
+    {
+      "id": "act-1797530781037-zd2r",
+      "ts": 1797530781,
+      "channel": "slack",
+      "tool": "socket_connected",
+      "args": "{}",
+      "result": "Connected outbound to Slack Socket Mode",
+      "redacted": false
+    },
+    {
+      "id": "act-1797530343781-jmgm",
+      "ts": 1797530343,
+      "channel": "slack",
+      "tool": "socket_connected",
+      "args": "{}",
+      "result": "Connected outbound to Slack Socket Mode",
+      "redacted": false
+    },
+    {
+      "id": "act-1797530133486-48n0",
+      "ts": 1797530133,
+      "channel": "hud",
+      "tool": "calculate",
+      "args": "{\"expression\":\"2 + 2\"}",
+      "result": "{\"expression\":\"2 + 2\",\"result\":4}",
+      "redacted": false
+    },
+    {
+      "id": "act-1797530121317-gc4r",
+      "ts": 1797530121,
+      "channel": "slack",
+      "tool": "socket_connected",
+      "args": "{}",
+      "result": "Connected outbound to Slack Socket Mode",
+      "redacted": false
+    },
+    {
+      "id": "act-1797529785449-c6jw",
+      "ts": 1797529785,
+      "channel": "hud",
+      "tool": "calculate",
+      "args": "{\"expression\":\"2 + 2\"}",
+      "result": "{\"expression\":\"2 + 2\",\"result\":4}",
+      "redacted": false
+    },
+    {
+      "id": "act-1797529692771-q05h",
+      "ts": 1797529692,
+      "channel": "slack",
+      "tool": "socket_connected",
+      "args": "{}",
+      "result": "Connected outbound to Slack Socket Mode",
+      "redacted": false
+    },
+    {
+      "id": "act-1797526597550-1gua",
+      "ts": 1797526597,
+      "channel": "slack",
+      "tool": "socket_connected",
+      "args": "{}",
+      "result": "Connected outbound to Slack Socket Mode",
+      "redacted": false
+    },
+    {
+      "id": "act-1797526548855-zkgx",
+      "ts": 1797526548,
+      "channel": "slack",
+      "tool": "socket_connected",
+      "args": "{}",
+      "result": "Connected outbound to Slack Socket Mode",
+      "redacted": false
+    },
+    {
+      "id": "act-1797526214847-n6tz",
+      "ts": 1797526214,
+      "channel": "hud",
+      "tool": "wiki_lookup",
+      "args": "{\"topic\":\"capital of France\"}",
+      "result": "{\"title\":\"List of capitals of France\",\"summary\":\"This is a chronological list of capitals of France. The capital of France has been Paris since its liberation in 1944.\",\"url\":\"https://en.wikipedia.org/wiki/List_of_capitals_of_France\"}",
+      "redacted": false
+    },
+    {
+      "id": "act-1797526180114-i4k2",
+      "ts": 1797526180,
+      "channel": "slack",
+      "tool": "socket_connected",
+      "args": "{}",
+      "result": "Connected outbound to Slack Socket Mode",
+      "redacted": false
+    },
+    {
+      "id": "act-1797525693256-k95q",
+      "ts": 1797525693,
+      "channel": "slack",
+      "tool": "socket_connected",
+      "args": "{}",
+      "result": "Connected outbound to Slack Socket Mode",
+      "redacted": false
+    },
+    {
+      "id": "act-1797525566937-d6im",
+      "ts": 1797525566,
+      "channel": "hud",
+      "tool": "run_system_check",
+      "args": "{}",
+      "result": "{\"cpu\":14,\"cpuHeadroom\":86,\"ram_used\":1.3,\"ram_total\":4,\"ram_pct\":34,\"memoryFree\":66,\"diskFree\":99,\"brainLink\":100,\"brainSpeed\":98,\"health\":84,\"uptime_s\":35277,\"reply_ms\":1,\"totalCalls\":29,\"hostArch\":\"linux · x64\",\"cpuModel\":\"unknown\",\"model\":\"nvidia/nemotron-3.5-lightning-30b-a3b\",\"providers\":{\"nvidia\":true,\"gemini\":true},\"appsArmed\":12,\"appsTotal\":12,\"memoriesCount\":3,\"remindersPending\":0,\"actio",
+      "redacted": false
+    },
+    {
+      "id": "act-1797525492576-n85b",
+      "ts": 1797525492,
+      "channel": "slack",
+      "tool": "socket_connected",
+      "args": "{}",
+      "result": "Connected outbound to Slack Socket Mode",
+      "redacted": false
+    },
+    {
+      "id": "act-1797509010816-d8q8",
+      "ts": 1797509010,
+      "channel": "knowledge",
+      "tool": "ingest_knowledge",
+      "args": "{\"name\":\"Stark Suit Spec\",\"kind\":\"note\"}",
+      "result": "Indexed 1 chunks from \"Stark Suit Spec\"",
+      "redacted": false
+    },
+    {
+      "id": "act-1797508893509-2z3b",
+      "ts": 1797508893,
+      "channel": "slack",
+      "tool": "socket_connected",
+      "args": "{}",
+      "result": "Connected outbound to Slack Socket Mode",
+      "redacted": false
+    },
+    {
+      "id": "act-1797507942255-3tfk",
+      "ts": 1797507942,
+      "channel": "slack",
+      "tool": "socket_connected",
+      "args": "{}",
+      "result": "Connected outbound to Slack Socket Mode",
+      "redacted": false
+    },
+    {
+      "id": "act-1797503586459-1qcx",
+      "ts": 1797503586,
+      "channel": "slack",
+      "tool": "socket_connected",
+      "args": "{}",
+      "result": "Connected outbound to Slack Socket Mode",
+      "redacted": false
+    },
+    {
+      "id": "act-1797502935399-sbw3",
+      "ts": 1797502935,
+      "channel": "slack",
+      "tool": "socket_connected",
+      "args": "{}",
+      "result": "Connected outbound to Slack Socket Mode",
+      "redacted": false
+    },
+    {
+      "id": "act-1797500730220-5t77",
+      "ts": 1797500730,
+      "channel": "slack",
+      "tool": "slack:simulated",
+      "args": "{\"user\":\"operator\",\"channel\":\"#edith-ops\",\"toolsUsed\":[\"get_weather\"]}",
+      "result": "**🌤️ London Weather (Live)**\n\n- **Temp:** 6.8 °C (feels like 4.6 °C)  \n- **Condition:** Partly cloudy  \n- **Humidity:** 90 %  \n- **Wind:** 6.8 km/h  \n- **Today's high/low:** 9.7 °C / 4.6 °C",
+      "redacted": false
+    },
+    {
+      "id": "act-1797500728630-gn4e",
+      "ts": 1797500728,
+      "channel": "agent",
+      "tool": "get_weather",
+      "args": "{\"location\":\"London\"}",
+      "result": "{\"location\":\"London, United Kingdom\",\"temperatureC\":6.8,\"feelsLikeC\":4.6,\"humidityPct\":90,\"windKmh\":6.8,\"condition\":\"Partly cloudy\",\"todayHighC\":9.7,\"todayLowC\":4.6}",
+      "redacted": false
+    },
+    {
+      "id": "act-1797500652035-6d62",
+      "ts": 1797500652,
+      "channel": "slack",
+      "tool": "slack:simulated",
+      "args": "{\"user\":\"operator\",\"channel\":\"#edith-ops\",\"toolsUsed\":[\"get_weather\",\"get_market_price\"]}",
+      "result": "**🌤️ Tokyo Weather (Live)**\n- **Temp:** 5.6 °C (feels like 4.3 °C)\n- **Condition:** Partly cloudy\n- **Humidity:** 98 %\n- **Wind:** 1.4 km/h\n- **Today's high/low:** 6.2 °C / 4.4 °C\n\n**₿ Bitcoin Price ",
+      "redacted": false
+    },
+    {
+      "id": "act-1797500648829-v5aa",
+      "ts": 1797500648,
+      "channel": "agent",
+      "tool": "get_market_price",
+      "args": "{\"symbol\":\"bitcoin\",\"vs_currency\":\"usd\"}",
+      "result": "{\"asset\":\"bitcoin\",\"currency\":\"USD\",\"price\":44974,\"change24hPct\":2.71}",
+      "redacted": false
+    },
+    {
+      "id": "act-1797500648214-eyv3",
+      "ts": 1797500648,
+      "channel": "agent",
+      "tool": "get_weather",
+      "args": "{\"location\":\"Tokyo\"}",
+      "result": "{\"location\":\"Tokyo, Japan\",\"temperatureC\":5.6,\"feelsLikeC\":4.3,\"humidityPct\":98,\"windKmh\":1.4,\"condition\":\"Partly cloudy\",\"todayHighC\":6.2,\"todayLowC\":4.4}",
+      "redacted": false
+    },
+    {
+      "id": "act-1797497899975-grkk",
+      "ts": 1797497899,
+      "channel": "hud",
+      "tool": "get_calendar_events",
+      "args": "{}",
+      "result": "{\"count\":4,\"events\":[{\"id\":\"cal-1\",\"title\":\"Architecture Sync & Orbital Telemetry Check\",\"startTime\":\"10:00\",\"endTime\":\"10:45\",\"date\":\"2026-12-17\",\"location\":\"Tactical Briefing Room\"},{\"id\":\"cal-2\",\"title\":\"Security Posture & Redaction Audit\",\"startTime\":\"14:30\",\"endTime\":\"15:15\",\"date\":\"2026-12-17\",\"location\":\"Lab Console\"},{\"id\":\"cal-1797490985509\",\"title\":\"Convocation day\",\"startTime\":\"09:00\",\"",
+      "redacted": false
+    },
+    {
+      "id": "act-1797494659969-v4cs",
+      "ts": 1797494659,
+      "channel": "chat",
+      "tool": "get_weather",
+      "args": "{\"location\":\"London\"}",
+      "result": "{\"location\":\"London, United Kingdom\",\"temperatureC\":6.1,\"feelsLikeC\":4.3,\"humidityPct\":91,\"windKmh\":4.3,\"condition\":\"Partly cloudy\",\"todayHighC\":9.7,\"todayLowC\":5.2}",
+      "redacted": false
+    },
+    {
+      "id": "act-1797493745492-zvdw",
+      "ts": 1797493745,
+      "channel": "apps",
+      "tool": "app:Spotify Music Launcher",
+      "args": "{\"query\":\"AC DC Back in Black\"}",
+      "result": "{\"launched\":true,\"appName\":\"Spotify Music Launcher\",\"launchUrl\":\"https://open.spotify.com/search/AC%20DC%20Back%20in%20Black\",\"summary\":\"Ready to open Spotify Music Launcher: https://open.spotify.com/search/AC%20DC%20Back%20in%20Black\"}",
+      "redacted": false
+    },
+    {
+      "id": "act-1797493742030-s7ko",
+      "ts": 1797493742,
+      "channel": "apps",
+      "tool": "install_app",
+      "args": "{\"name\":\"Spotify Music Launcher\",\"kind\":\"launcher\"}",
+      "result": "Installed Spotify Music Launcher",
+      "redacted": false
+    },
+    {
+      "id": "act-1797493741401-ipx7",
+      "ts": 1797493741,
+      "channel": "chat",
+      "tool": "get_weather",
+      "args": "{\"location\":\"Tokyo\"}",
+      "result": "{\"location\":\"Tokyo, Japan\",\"temperatureC\":5.8,\"feelsLikeC\":4.5,\"humidityPct\":97,\"windKmh\":1.1,\"condition\":\"Partly cloudy\",\"todayHighC\":6.2,\"todayLowC\":4.4}",
+      "redacted": false
+    },
+    {
+      "id": "act-1797491411853-ypse",
+      "ts": 1797491411,
+      "channel": "safety",
+      "tool": "decision_fallback_gemini",
+      "args": "{}",
+      "result": "safe_to_run=false (Gemini fallback)",
+      "redacted": false
+    },
+    {
+      "id": "act-1797491360527-0wpc",
+      "ts": 1797491360,
+      "channel": "safety",
+      "tool": "decision_fallback_gemini",
+      "args": "{}",
+      "result": "safe_to_run=false (Gemini fallback)",
+      "redacted": false
+    },
+    {
+      "id": "act-1797490985858-l1rb",
+      "ts": 1797490985,
+      "channel": "hud",
+      "tool": "create_calendar_event",
+      "args": "{\"end_time\":\"17:00\",\"start_time\":\"09:00\",\"title\":\"Convocation day\"}",
+      "result": "{\"created\":true,\"event\":{\"id\":\"cal-1797490985858\",\"title\":\"Convocation day\",\"startTime\":\"09:00\",\"endTime\":\"17:00\",\"date\":\"2026-12-17\"}}",
+      "redacted": false
+    },
+    {
+      "id": "act-1797490985510-hue7",
+      "ts": 1797490985,
+      "channel": "hud",
+      "tool": "create_calendar_event",
+      "args": "{\"end_time\":\"17:00\",\"start_time\":\"09:00\",\"title\":\"Convocation day\"}",
+      "result": "{\"created\":true,\"event\":{\"id\":\"cal-1797490985509\",\"title\":\"Convocation day\",\"startTime\":\"09:00\",\"endTime\":\"17:00\",\"date\":\"2026-12-17\"}}",
+      "redacted": false
+    },
+    {
+      "id": "act-1797490370682-ff8i",
+      "ts": 1797490370,
+      "channel": "connectors",
+      "tool": "connect_source",
+      "args": "{\"id\":\"conn-web\"}",
+      "result": "Google Search Grounding: ready",
+      "redacted": false
+    },
+    {
+      "id": "act-1797490369178-74q4",
+      "ts": 1797490369,
+      "channel": "connectors",
+      "tool": "disconnect_source",
+      "args": "{\"id\":\"conn-web\"}",
+      "result": "Google Search Grounding: disconnected",
+      "redacted": false
+    },
+    {
+      "id": "act-init",
+      "ts": 1797490169,
+      "channel": "system",
+      "tool": "edith_boot",
+      "args": "{}",
+      "result": "E.D.I.T.H. neural core initialized with safety redaction and tool registry."
+    }
+  ],
+  "approvals": [],
+  "apps": [
+    {
+      "id": "app-weather",
+      "name": "Weather & Atmospheric Telemetry",
+      "category": "intel",
+      "kind": "builtin",
+      "toolName": "get_weather",
+      "description": "Live temperature, wind speed, humidity, and forecast for any city via Open-Meteo.",
+      "enabled": true,
+      "samplePrompt": "Tokyo",
+      "usageCount": 1,
+      "lastUsedAt": 1797493741401
+    },
+    {
+      "id": "app-web-reader",
+      "name": "Webpage & Intel Reader",
+      "category": "intel",
+      "kind": "builtin",
+      "toolName": "fetch_webpage",
+      "description": "Reads and summarizes live public webpages, documentation, and news links.",
+      "enabled": true,
+      "samplePrompt": "https://example.com",
+      "usageCount": 0,
+      "lastUsedAt": null
+    },
+    {
+      "id": "app-wiki",
+      "name": "Wikipedia Knowledge Grid",
+      "category": "intel",
+      "kind": "builtin",
+      "toolName": "wiki_lookup",
+      "description": "Instant verified encyclopedia briefings on science, tech, history, and entities.",
+      "enabled": true,
+      "samplePrompt": "Artificial intelligence",
+      "usageCount": 0,
+      "lastUsedAt": null
+    },
+    {
+      "id": "app-github",
+      "name": "GitHub Code Intelligence",
+      "category": "developer",
+      "kind": "builtin",
+      "toolName": "github_lookup",
+      "description": "Inspects public GitHub repositories, star counts, languages, issues, and releases.",
+      "enabled": true,
+      "samplePrompt": "facebook/react",
+      "usageCount": 0,
+      "lastUsedAt": null
+    },
+    {
+      "id": "app-markets",
+      "name": "Live Crypto & FX Markets",
+      "category": "intel",
+      "kind": "builtin",
+      "toolName": "get_market_price",
+      "description": "Real-time cryptocurrency and currency exchange telemetry via CoinGecko & FX feeds.",
+      "enabled": true,
+      "samplePrompt": "bitcoin",
+      "usageCount": 0,
+      "lastUsedAt": null
+    },
+    {
+      "id": "app-search",
+      "name": "Google Search Grounding",
+      "category": "intel",
+      "kind": "builtin",
+      "description": "Live web search citations and deep research synthesis across breaking topics.",
+      "enabled": true,
+      "samplePrompt": "Latest orbital launch schedule",
+      "usageCount": 0,
+      "lastUsedAt": null
+    },
+    {
+      "id": "app-mail",
+      "name": "Mail Composer & Approval Gate",
+      "category": "comms",
+      "kind": "builtin",
+      "toolName": "draft_email",
+      "description": "Drafts crisp messages, opens instant mailto compose links, and gates outbound sends.",
+      "enabled": true,
+      "requiresApproval": true,
+      "samplePrompt": "Draft brief to team@stark.io",
+      "usageCount": 0,
+      "lastUsedAt": null
+    },
+    {
+      "id": "app-calendar",
+      "name": "Tactical Calendar & Reminders",
+      "category": "productivity",
+      "kind": "builtin",
+      "toolName": "get_calendar_events",
+      "description": "Schedules briefings, fires timed countdown reminders, and exports .ics invites.",
+      "enabled": true,
+      "samplePrompt": "Show upcoming schedule",
+      "usageCount": 0,
+      "lastUsedAt": null
+    },
+    {
+      "id": "app-memory",
+      "name": "Long-Term Memory Vault",
+      "category": "productivity",
+      "kind": "builtin",
+      "toolName": "recall_memories",
+      "description": "Remembers personal preferences, facts, and mission details across sessions.",
+      "enabled": true,
+      "samplePrompt": "Recall saved workspace facts",
+      "usageCount": 0,
+      "lastUsedAt": null
+    },
+    {
+      "id": "app-calc",
+      "name": "Precision Tactical Calculator",
+      "category": "developer",
+      "kind": "builtin",
+      "toolName": "calculate",
+      "description": "Evaluates multi-step mathematical, financial, and orbital trajectory formulas.",
+      "enabled": true,
+      "samplePrompt": "(299792458 / 1000) * 60",
+      "usageCount": 0,
+      "lastUsedAt": null
+    },
+    {
+      "id": "app-recon",
+      "name": "Authorized Security Recon",
+      "category": "tactical",
+      "kind": "builtin",
+      "toolName": "security_recon_scan",
+      "description": "Approval-gated passive audit of TLS, HSTS, CSP, and response headers.",
+      "enabled": true,
+      "requiresApproval": true,
+      "samplePrompt": "example.com",
+      "usageCount": 0,
+      "lastUsedAt": null
+    },
+    {
+      "id": "app-youtube-launcher",
+      "name": "YouTube Media Launcher",
+      "category": "custom",
+      "kind": "launcher",
+      "endpointUrl": "https://www.youtube.com/results?search_query={{query}}",
+      "description": "Generates instant launch cards to open any tutorial, music, or video search on YouTube.",
+      "enabled": true,
+      "samplePrompt": "Iron Man suit up scenes",
+      "usageCount": 0,
+      "lastUsedAt": null
+    }
+  ],
+  "slackEvents": [
+    {
+      "id": "slk-1797500730219-xyx",
+      "ts": 1797500730219,
+      "kind": "simulated",
+      "user": "operator",
+      "channel": "#edith-ops",
+      "prompt": "Check live weather in London",
+      "reply": "**🌤️ London Weather (Live)**\n\n- **Temp:** 6.8 °C (feels like 4.6 °C)  \n- **Condition:** Partly cloudy  \n- **Humidity:** 90 %  \n- **Wind:** 6.8 km/h  \n- **Today's high/low:** 9.7 °C / 4.6 °C",
+      "toolsUsed": [
+        "get_weather"
+      ],
+      "postedToSlack": false,
+      "durationMs": 4810
+    },
+    {
+      "id": "slk-1797500652034-y06",
+      "ts": 1797500652034,
+      "kind": "simulated",
+      "user": "operator",
+      "channel": "#edith-ops",
+      "prompt": "Check live weather in Tokyo and Bitcoin price in USD",
+      "reply": "**🌤️ Tokyo Weather (Live)**\n- **Temp:** 5.6 °C (feels like 4.3 °C)\n- **Condition:** Partly cloudy\n- **Humidity:** 98 %\n- **Wind:** 1.4 km/h\n- **Today's high/low:** 6.2 °C / 4.4 °C\n\n**₿ Bitcoin Price (USD)**\n- **Current price:** $44,974\n- **24‑hour change:** +2.71 %\n\n*Data refreshed at 12/17/2026, 9:44:05 AM.*",
+      "toolsUsed": [
+        "get_weather",
+        "get_market_price"
+      ],
+      "postedToSlack": false,
+      "durationMs": 6778
+    }
+  ],
+  "telemetry": {
+    "totalCalls": 52,
+    "lastReplyMs": 4041
+  },
+  "voiceprint": {
+    "enrolled": false,
+    "vectors": [],
+    "phrases": [
+      "E.D.I.T.H., run a full diagnostic on all systems.",
+      "E.D.I.T.H., what is on my schedule for today?",
+      "E.D.I.T.H., override protocol and lock workstation."
+    ]
+  }
+}

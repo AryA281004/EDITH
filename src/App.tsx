@@ -1,0 +1,74 @@
+import { useEffect } from 'react';
+import { Navigate, Route, Routes } from 'react-router';
+import { Toaster } from 'sonner';
+import { CommandPalette } from './components/CommandPalette';
+import { WorkspaceLayout } from './components/WorkspaceLayout';
+import { useAppStore } from './lib/store';
+import { AgentsPage } from './pages/AgentsPage';
+import { AppsPage } from './pages/AppsPage';
+import { ChatPage } from './pages/ChatPage';
+import { DashboardPage } from './pages/DashboardPage';
+import { DataSourcesPage } from './pages/DataSourcesPage';
+import { EdithHudPage } from './pages/EdithHudPage';
+import { LogsPage } from './pages/LogsPage';
+import { Sentinel3DPage } from './pages/Sentinel3DPage';
+import { SettingsPage } from './pages/SettingsPage';
+import { SlackBotPage } from './pages/SlackBotPage';
+
+export default function App() {
+  const theme = useAppStore((s) => s.settings.theme);
+  const commandPaletteOpen = useAppStore((s) => s.commandPaletteOpen);
+  const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    const apply = (dark: boolean) => {
+      root.classList.toggle('dark', dark);
+    };
+    if (theme === 'system') {
+      const mq = window.matchMedia('(prefers-color-scheme: dark)');
+      apply(mq.matches);
+      const onChange = (e: MediaQueryListEvent) => apply(e.matches);
+      mq.addEventListener('change', onChange);
+      return () => mq.removeEventListener('change', onChange);
+    }
+    apply(theme === 'dark');
+  }, [theme]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen(!useAppStore.getState().commandPaletteOpen);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [setCommandPaletteOpen]);
+
+  return (
+    <>
+      <Routes>
+        <Route path="/" element={<EdithHudPage />} />
+        <Route path="/edith" element={<EdithHudPage />} />
+
+        <Route element={<WorkspaceLayout />}>
+          <Route path="/dashboard" element={<DashboardPage />} />
+          <Route path="/sentinel" element={<Sentinel3DPage />} />
+          <Route path="/chat" element={<ChatPage />} />
+          <Route path="/agents" element={<AgentsPage />} />
+          <Route path="/data-sources" element={<DataSourcesPage />} />
+          <Route path="/apps" element={<AppsPage />} />
+          <Route path="/slack" element={<SlackBotPage />} />
+          <Route path="/logs" element={<LogsPage />} />
+          <Route path="/settings" element={<SettingsPage />} />
+        </Route>
+
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+
+      {commandPaletteOpen && <CommandPalette />}
+      <Toaster position="bottom-right" richColors theme={theme === 'light' ? 'light' : 'dark'} />
+    </>
+  );
+}
