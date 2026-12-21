@@ -1,8 +1,9 @@
 // server.ts
 import "dotenv/config";
+import crypto2 from "node:crypto";
 import express from "express";
 import http from "http";
-import path4 from "path";
+import path6 from "path";
 import { EndSensitivity, GoogleGenAI as GoogleGenAI3, Modality, StartSensitivity } from "@google/genai";
 import { WebSocketServer, WebSocket as WebSocket2 } from "ws";
 
@@ -71,9 +72,39 @@ var SENSITIVE_TOOLS = /* @__PURE__ */ new Set([
   "delete_all_memories",
   "dispatch_webhook",
   "security_recon_scan",
-  "pilot_execute"
+  "pilot_execute",
+  "instance_exec",
+  "instance_write_file",
+  "instance_delete_file"
 ]);
 function evaluateToolRisk(toolName, args = {}) {
+  if (toolName === "instance_exec") {
+    const cmdText = String(
+      args.command || [args.program, ...Array.isArray(args.args) ? args.args : []].filter(Boolean).join(" ") || "command"
+    );
+    return {
+      requiresApproval: true,
+      tier: "high",
+      description: `Run command in instance: ${cmdText}`
+    };
+  }
+  if (toolName === "instance_write_file") {
+    const p = String(args.path || "file");
+    const len = String(args.content || "").length;
+    return {
+      requiresApproval: true,
+      tier: "high",
+      description: `Write file "${p}" (${len} chars)`
+    };
+  }
+  if (toolName === "instance_delete_file") {
+    const p = String(args.path || "file");
+    return {
+      requiresApproval: true,
+      tier: "critical",
+      description: `Delete file from instance: "${p}"`
+    };
+  }
   if (toolName === "send_email") {
     const to = String(args.to || "recipient");
     const subject = String(args.subject || "No subject");
@@ -457,6 +488,18 @@ var BUILTIN_APPS = [
     lastUsedAt: null
   },
   {
+    id: "app-spotify",
+    name: "Spotify Music Control",
+    category: "custom",
+    kind: "builtin",
+    toolName: "spotify_now_playing",
+    description: "Controls playback, song changes, volume, queue, search, playlists, and Liked Songs on Spotify.",
+    enabled: true,
+    samplePrompt: "What is playing on Spotify?",
+    usageCount: 0,
+    lastUsedAt: null
+  },
+  {
     id: "app-youtube-launcher",
     name: "YouTube Media Launcher",
     category: "custom",
@@ -522,7 +565,7 @@ function stripHtmlToText(html, maxChars = 4e3) {
 }
 function shouldEnableActionTools(message, apps = []) {
   const text = message.toLowerCase();
-  if (/\b(remember|recall|forget|memory|memories|remind|reminder|alarm|timer|email|mail|draft|send|calendar|schedule|event|meeting|system|cpu|ram|health|status|uptime|self[- ]?test|diagnostics|recon|scan|security|calculate|math|percent|weather|forecast|temperature|rain|wind|github|repo|stars|bitcoin|btc|eth|ethereum|crypto|price|stock|usd|eur|inr|wiki|wikipedia|read|summarize|fetch|url|http|https|open|launch|youtube|play|run|trigger|webhook|app|apps|knowledge|source|sources|document|docs|indexed|search notes|agent|workflow)\b/i.test(
+  if (/\b(remember|recall|forget|memory|memories|remind|reminder|alarm|timer|email|mail|draft|send|calendar|schedule|event|meeting|system|cpu|ram|health|status|uptime|self[- ]?test|diagnostics|recon|scan|security|calculate|math|percent|weather|forecast|temperature|rain|wind|github|repo|stars|bitcoin|btc|eth|ethereum|crypto|price|stock|usd|eur|inr|wiki|wikipedia|read|summarize|fetch|url|http|https|open|launch|youtube|play|run|trigger|webhook|app|apps|knowledge|source|sources|document|docs|indexed|search notes|agent|workflow|file|files|folder|directory|dir|ls|cat|pwd|git|npm|node|tsx|script|command|shell|terminal|bash|exec|execute|process|processes|ports|ps|instance|workspace|skydive|create|write|edit|patch|modify|delete|remove|list|find|grep|inspect|spotify|song|songs|music|track|tracks|playlist|playlists|album|albums|artist|artists|skip|next|previous|prev|pause|resume|volume|shuffle|repeat|queue|like|liked|recent|playing|mute|unmute|louder|quieter|speaker|device|devices)\b/i.test(
     text
   )) {
     return true;
@@ -702,9 +745,255 @@ var TOUR_S = DEMO_TOUR.reduce((a, [, d]) => a + d, 0);
 
 // src/server/db.ts
 import fs from "fs";
+import path2 from "path";
+
+// src/lib/instanceGuard.ts
 import path from "path";
-var DATA_DIR = path.resolve(process.cwd(), ".edith-data");
-var STATE_FILE = path.join(DATA_DIR, "state.json");
+var DEFAULT_INSTANCE_POLICY = {
+  mode: "ask_writes",
+  allowFilesystemRead: true,
+  allowFilesystemWrite: true,
+  allowShellExec: true,
+  allowProcessInspect: true,
+  sessionGrants: [],
+  updatedAt: 0
+};
+var INSTANCE_TOOLS = /* @__PURE__ */ new Set([
+  "instance_list_dir",
+  "instance_find_files",
+  "instance_read_file",
+  "instance_write_file",
+  "instance_delete_file",
+  "instance_processes",
+  "instance_exec"
+]);
+function isInstanceTool(toolName) {
+  return INSTANCE_TOOLS.has(toolName);
+}
+function resolveConfinedPath(baseRoot, targetPath = ".") {
+  const normRoot = path.resolve(baseRoot);
+  const raw = (targetPath || ".").trim();
+  if (!raw || raw === ".") {
+    return { ok: true, resolved: normRoot, relative: "." };
+  }
+  if (raw.includes("\0")) {
+    return { ok: false, reason: "Null byte not permitted in file path" };
+  }
+  const candidate = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(normRoot, raw);
+  if (candidate !== normRoot && !candidate.startsWith(normRoot + path.sep)) {
+    return { ok: false, reason: `Path "${raw}" escapes authorized instance workspace (${normRoot})` };
+  }
+  const relative = path.relative(normRoot, candidate) || ".";
+  return { ok: true, resolved: candidate, relative };
+}
+var SENSITIVE_FILE_PATTERNS = [
+  /(^|\/)\.env(\.(?!example$)[^/]+)?$/i,
+  /(^|\/)\.edith-env\.json$/i,
+  /\.(pem|key|p12|pfx|keystore)$/i,
+  /(^|\/)id_(rsa|ed25519|ecdsa)(\.pub)?$/i,
+  /(^|\/)\.git\/(config|credentials)$/i,
+  /(^|\/)\.edith-data(\/|$)/i
+];
+function isSensitiveSecretPath(relativePath) {
+  const normalized = relativePath.replace(/\\/g, "/").replace(/^\.\//, "");
+  return SENSITIVE_FILE_PATTERNS.some((re) => re.test(normalized));
+}
+var DISALLOWED_SHELL_META = /[;&|`$<>()\r\n]/;
+function tokenizeSafeCommand(rawCommand) {
+  const trimmed = (rawCommand || "").trim();
+  if (!trimmed) {
+    return { ok: false, reason: "Command cannot be empty" };
+  }
+  const tokens = [];
+  let cur = "";
+  let quote = null;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (quote) {
+      if (ch === "\\" && quote === '"' && i + 1 < trimmed.length) {
+        cur += trimmed[++i];
+      } else if (ch === quote) {
+        quote = null;
+      } else {
+        cur += ch;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < trimmed.length) {
+      cur += trimmed[++i];
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (cur.length > 0) {
+        tokens.push(cur);
+        cur = "";
+      }
+      continue;
+    }
+    if (DISALLOWED_SHELL_META.test(ch)) {
+      return {
+        ok: false,
+        reason: `Shell operator "${ch}" is blocked for direct execution. Run one structured command at a time without pipes or chaining.`
+      };
+    }
+    cur += ch;
+  }
+  if (quote) {
+    return { ok: false, reason: "Unterminated quote in command" };
+  }
+  if (cur.length > 0) tokens.push(cur);
+  if (tokens.length === 0) {
+    return { ok: false, reason: "No executable program specified" };
+  }
+  const [program, ...args] = tokens;
+  if (!/^[A-Za-z0-9_./+-]+$/.test(program)) {
+    return { ok: false, reason: `Unsafe executable name: ${program}` };
+  }
+  if (program === "sh" || program === "bash" || program === "zsh" || program === "dash" || program === "eval") {
+    return {
+      ok: false,
+      reason: `Direct subshell invocation (${program}) is blocked; invoke the target binary directly instead.`
+    };
+  }
+  return { ok: true, program, args };
+}
+function buildApprovalScopeKey(toolName, args = {}) {
+  if (toolName === "instance_exec") {
+    const rawCmd = String(args.command || args.program || "").trim();
+    const first = rawCmd.split(/\s+/)[0]?.split("/").pop() || "cmd";
+    return `instance_exec:${first.toLowerCase()}`;
+  }
+  if (toolName === "instance_list_dir" || toolName === "instance_find_files" || toolName === "instance_read_file") {
+    return "instance_read";
+  }
+  return toolName;
+}
+function evaluateInstancePermission(toolName, args = {}, policy = DEFAULT_INSTANCE_POLICY) {
+  const scopeKey = buildApprovalScopeKey(toolName, args);
+  if ((toolName === "instance_list_dir" || toolName === "instance_find_files" || toolName === "instance_read_file") && !policy.allowFilesystemRead) {
+    return {
+      blocked: true,
+      requiresApproval: false,
+      tier: "medium",
+      scopeKey,
+      description: `Read access blocked by operator policy (${toolName})`,
+      blockReason: "Filesystem read access is currently disabled in Instance Access permissions."
+    };
+  }
+  if ((toolName === "instance_write_file" || toolName === "instance_delete_file") && !policy.allowFilesystemWrite) {
+    return {
+      blocked: true,
+      requiresApproval: false,
+      tier: "high",
+      scopeKey,
+      description: `Write/delete access blocked by operator policy (${toolName})`,
+      blockReason: "Filesystem write/delete access is currently disabled in Instance Access permissions."
+    };
+  }
+  if (toolName === "instance_exec" && !policy.allowShellExec) {
+    return {
+      blocked: true,
+      requiresApproval: false,
+      tier: "critical",
+      scopeKey,
+      description: "Command execution blocked by operator policy",
+      blockReason: "Command execution is currently disabled in Instance Access permissions."
+    };
+  }
+  if (toolName === "instance_processes" && !policy.allowProcessInspect) {
+    return {
+      blocked: true,
+      requiresApproval: false,
+      tier: "low",
+      scopeKey,
+      description: "Process inspection blocked by operator policy",
+      blockReason: "Process inspection is currently disabled in Instance Access permissions."
+    };
+  }
+  let tier = "low";
+  let description = `Run ${toolName}`;
+  if (toolName === "instance_list_dir") {
+    const p = String(args.path || ".");
+    description = `List workspace directory: ${p}`;
+  } else if (toolName === "instance_find_files") {
+    const q = String(args.query || "*");
+    description = `Search workspace files matching "${q}"`;
+  } else if (toolName === "instance_read_file") {
+    const p = String(args.path || "");
+    description = `Read file: ${p}`;
+  } else if (toolName === "instance_processes") {
+    description = "Inspect live instance processes & listening ports";
+  } else if (toolName === "instance_write_file") {
+    tier = "high";
+    const p = String(args.path || "file");
+    const bytes = String(args.content || "").length;
+    description = `Write file "${p}" (${bytes} chars, mode: ${String(args.mode || "overwrite")})`;
+  } else if (toolName === "instance_delete_file") {
+    tier = "critical";
+    const p = String(args.path || "file");
+    description = `Delete file from instance: "${p}"`;
+  } else if (toolName === "instance_exec") {
+    tier = "high";
+    const cmdText = String(
+      args.command || [args.program, ...Array.isArray(args.args) ? args.args : []].filter(Boolean).join(" ") || "command"
+    );
+    description = `Run command in instance: ${cmdText}`;
+  }
+  const grants = new Set(policy.sessionGrants || []);
+  const hasGrant = grants.has(scopeKey) || grants.has(toolName);
+  if (toolName === "instance_delete_file") {
+    return {
+      blocked: false,
+      requiresApproval: true,
+      tier: "critical",
+      scopeKey,
+      description
+    };
+  }
+  if (policy.mode === "ask_all") {
+    return {
+      blocked: false,
+      requiresApproval: !hasGrant,
+      tier,
+      scopeKey,
+      description
+    };
+  }
+  const isReadTool = toolName === "instance_list_dir" || toolName === "instance_find_files" || toolName === "instance_read_file" || toolName === "instance_processes";
+  if (policy.mode === "ask_writes") {
+    return {
+      blocked: false,
+      requiresApproval: isReadTool ? false : !hasGrant,
+      tier,
+      scopeKey,
+      description
+    };
+  }
+  if (toolName === "instance_exec") {
+    return {
+      blocked: false,
+      requiresApproval: !hasGrant,
+      tier,
+      scopeKey,
+      description
+    };
+  }
+  return {
+    blocked: false,
+    requiresApproval: false,
+    tier,
+    scopeKey,
+    description
+  };
+}
+
+// src/server/db.ts
+var DATA_DIR = path2.resolve(process.cwd(), ".edith-data");
+var STATE_FILE = path2.join(DATA_DIR, "state.json");
 function todayIsoDate() {
   return (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
 }
@@ -774,6 +1063,7 @@ function createInitialState() {
     approvals: [],
     apps: BUILTIN_APPS.map((a) => ({ ...a })),
     slackEvents: [],
+    instancePolicy: { ...DEFAULT_INSTANCE_POLICY, sessionGrants: [] },
     telemetry: {
       totalCalls: 0,
       lastReplyMs: 0
@@ -801,8 +1091,22 @@ function loadState() {
         drafts: Array.isArray(parsed.drafts) ? parsed.drafts : base.drafts,
         actions: Array.isArray(parsed.actions) ? parsed.actions : base.actions,
         approvals: Array.isArray(parsed.approvals) ? parsed.approvals : base.approvals,
-        apps: Array.isArray(parsed.apps) && parsed.apps.length > 0 ? parsed.apps : base.apps,
+        apps: (() => {
+          if (!Array.isArray(parsed.apps) || parsed.apps.length === 0) return base.apps;
+          const existingIds = new Set(parsed.apps.map((a) => a.id));
+          const missingBuiltins = BUILTIN_APPS.filter((b) => !existingIds.has(b.id)).map((b) => ({ ...b }));
+          return missingBuiltins.length > 0 ? [...parsed.apps, ...missingBuiltins] : parsed.apps;
+        })(),
         slackEvents: Array.isArray(parsed.slackEvents) ? parsed.slackEvents : base.slackEvents,
+        instancePolicy: parsed.instancePolicy ? {
+          mode: parsed.instancePolicy.mode || base.instancePolicy.mode,
+          allowFilesystemRead: parsed.instancePolicy.allowFilesystemRead ?? true,
+          allowFilesystemWrite: parsed.instancePolicy.allowFilesystemWrite ?? true,
+          allowShellExec: parsed.instancePolicy.allowShellExec ?? true,
+          allowProcessInspect: parsed.instancePolicy.allowProcessInspect ?? true,
+          sessionGrants: [],
+          updatedAt: parsed.instancePolicy.updatedAt ?? Date.now()
+        } : base.instancePolicy,
         telemetry: {
           totalCalls: parsed.telemetry?.totalCalls ?? 0,
           lastReplyMs: parsed.telemetry?.lastReplyMs ?? 0
@@ -844,9 +1148,337 @@ function recordAction(channel, tool, args, result, redacted = false) {
   return entry;
 }
 
-// src/server/tools.ts
-import fs3 from "fs";
+// src/server/instanceOps.ts
+import { execFile } from "child_process";
+import fs2 from "fs";
 import os from "os";
+import path3 from "path";
+import { promisify } from "util";
+var execFileAsync = promisify(execFile);
+var INSTANCE_WORKSPACE_ROOT = path3.resolve(process.cwd());
+var IGNORED_DIRS = /* @__PURE__ */ new Set(["node_modules", ".git", "dist", ".playwright-cli", ".edith-data"]);
+var PROTECTED_DELETE_PATHS = /* @__PURE__ */ new Set([".", "src", "package.json", "server.ts", "tsconfig.json", "vite.config.ts", "index.html", "metadata.json"]);
+function verifyRealPathInsideRoot(targetResolved) {
+  try {
+    const realRoot = fs2.realpathSync(INSTANCE_WORKSPACE_ROOT);
+    if (fs2.existsSync(targetResolved)) {
+      const realTarget = fs2.realpathSync(targetResolved);
+      return realTarget === realRoot || realTarget.startsWith(realRoot + path3.sep);
+    }
+    const parent = path3.dirname(targetResolved);
+    if (fs2.existsSync(parent)) {
+      const realParent = fs2.realpathSync(parent);
+      return realParent === realRoot || realParent.startsWith(realRoot + path3.sep);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+function getSanitizedChildEnv() {
+  const clean = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v === void 0) continue;
+    if (/(KEY|SECRET|TOKEN|PASSWORD|PASSCODE|CREDENTIAL|AUTH|COOKIE|PRIVATE)/i.test(k)) {
+      continue;
+    }
+    clean[k] = v;
+  }
+  clean.PAGER = "cat";
+  clean.CI = "true";
+  return clean;
+}
+function executeInstanceListDir(args = {}) {
+  const check = resolveConfinedPath(INSTANCE_WORKSPACE_ROOT, String(args.path || "."));
+  if (!check.ok) return { error: check.reason };
+  if (!verifyRealPathInsideRoot(check.resolved)) {
+    return { error: "Symlink escapes authorized instance workspace" };
+  }
+  if (isSensitiveSecretPath(check.relative)) {
+    return { error: `Access to protected directory "${check.relative}" is denied.` };
+  }
+  if (!fs2.existsSync(check.resolved)) {
+    return { error: `Directory not found: ${check.relative}` };
+  }
+  const stat = fs2.statSync(check.resolved);
+  if (!stat.isDirectory()) {
+    return { error: `Not a directory: ${check.relative}` };
+  }
+  const dirents = fs2.readdirSync(check.resolved, { withFileTypes: true });
+  const entries = dirents.filter((d) => d.name !== ".edith-env.json").map((d) => {
+    const full = path3.join(check.resolved, d.name);
+    const rel = path3.relative(INSTANCE_WORKSPACE_ROOT, full).replace(/\\/g, "/");
+    let size = 0;
+    let mtime = "";
+    try {
+      const st = fs2.statSync(full);
+      size = st.size;
+      mtime = st.mtime.toISOString();
+    } catch {
+    }
+    return {
+      name: d.name,
+      path: rel,
+      kind: d.isDirectory() ? "dir" : "file",
+      size,
+      modifiedAt: mtime,
+      restricted: isSensitiveSecretPath(rel)
+    };
+  }).sort((a, b) => {
+    if (a.kind !== b.kind) return a.kind === "dir" ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
+  return {
+    root: INSTANCE_WORKSPACE_ROOT,
+    directory: check.relative,
+    count: entries.length,
+    entries: entries.slice(0, 120),
+    truncated: entries.length > 120
+  };
+}
+function executeInstanceFindFiles(args = {}) {
+  const dirCheck = resolveConfinedPath(INSTANCE_WORKSPACE_ROOT, String(args.directory || "."));
+  if (!dirCheck.ok) return { error: dirCheck.reason };
+  if (!verifyRealPathInsideRoot(dirCheck.resolved)) {
+    return { error: "Symlink escapes authorized instance workspace" };
+  }
+  const q = String(args.query || "").toLowerCase().trim();
+  const limit = Math.min(100, Math.max(1, Number(args.limit || 40)));
+  const matches = [];
+  const walk = (dir, depth) => {
+    if (depth > 6 || matches.length >= limit) return;
+    let items;
+    try {
+      items = fs2.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const d of items) {
+      if (matches.length >= limit) break;
+      if (d.isDirectory()) {
+        if (IGNORED_DIRS.has(d.name)) continue;
+        walk(path3.join(dir, d.name), depth + 1);
+      } else {
+        const full = path3.join(dir, d.name);
+        const rel = path3.relative(INSTANCE_WORKSPACE_ROOT, full).replace(/\\/g, "/");
+        if (isSensitiveSecretPath(rel)) continue;
+        if (!q || rel.toLowerCase().includes(q) || d.name.toLowerCase().includes(q)) {
+          let size = 0;
+          try {
+            size = fs2.statSync(full).size;
+          } catch {
+          }
+          matches.push({ path: rel, size });
+        }
+      }
+    }
+  };
+  walk(dirCheck.resolved, 0);
+  return {
+    query: q || "*",
+    directory: dirCheck.relative,
+    count: matches.length,
+    files: matches
+  };
+}
+function executeInstanceReadFile(args) {
+  const check = resolveConfinedPath(INSTANCE_WORKSPACE_ROOT, String(args.path || ""));
+  if (!check.ok) return { error: check.reason };
+  if (!verifyRealPathInsideRoot(check.resolved)) {
+    return { error: "Symlink escapes authorized instance workspace" };
+  }
+  if (isSensitiveSecretPath(check.relative)) {
+    return { error: `Access to protected secret/state file "${check.relative}" is denied.` };
+  }
+  if (!fs2.existsSync(check.resolved)) {
+    return { error: `File not found: ${check.relative}` };
+  }
+  const st = fs2.statSync(check.resolved);
+  if (!st.isFile()) {
+    return { error: `Target is not a regular file: ${check.relative}` };
+  }
+  if (st.size > 512 * 1024) {
+    return { error: `File exceeds 512KB read limit (${st.size} bytes). Use command head/tail or grep with permission.` };
+  }
+  const raw = fs2.readFileSync(check.resolved, "utf-8");
+  const lines = raw.split("\n");
+  const totalLines = lines.length;
+  const start = Math.max(1, Number(args.startLine || 1));
+  const end = Math.min(totalLines, Math.max(start, Number(args.endLine || Math.min(totalLines, start + 199))));
+  const slice = lines.slice(start - 1, end).join("\n");
+  const scrubbed = redactSecrets(slice);
+  return {
+    path: check.relative,
+    size: st.size,
+    totalLines,
+    startLine: start,
+    endLine: end,
+    redacted: scrubbed.foundTypes.length > 0,
+    content: scrubbed.redacted.slice(0, 14e3)
+  };
+}
+function executeInstanceWriteFile(args) {
+  const check = resolveConfinedPath(INSTANCE_WORKSPACE_ROOT, String(args.path || ""));
+  if (!check.ok) return { error: check.reason };
+  if (!verifyRealPathInsideRoot(check.resolved)) {
+    return { error: "Symlink escapes authorized instance workspace" };
+  }
+  if (check.relative === "." || isSensitiveSecretPath(check.relative)) {
+    return { error: `Cannot modify protected path: "${check.relative}"` };
+  }
+  const text = String(args.content ?? "");
+  if (text.length > 256 * 1024) {
+    return { error: "File content exceeds 256KB per-write safety limit" };
+  }
+  const parentDir = path3.dirname(check.resolved);
+  if (!fs2.existsSync(parentDir)) {
+    fs2.mkdirSync(parentDir, { recursive: true });
+  }
+  const mode = args.mode === "append" ? "append" : "overwrite";
+  if (mode === "append") {
+    fs2.appendFileSync(check.resolved, text, "utf-8");
+  } else {
+    fs2.writeFileSync(check.resolved, text, "utf-8");
+  }
+  const finalStat = fs2.statSync(check.resolved);
+  return {
+    written: true,
+    path: check.relative,
+    mode,
+    bytesWritten: Buffer.byteLength(text, "utf-8"),
+    totalSize: finalStat.size
+  };
+}
+function executeInstanceDeleteFile(args) {
+  const check = resolveConfinedPath(INSTANCE_WORKSPACE_ROOT, String(args.path || ""));
+  if (!check.ok) return { error: check.reason };
+  if (!verifyRealPathInsideRoot(check.resolved)) {
+    return { error: "Symlink escapes authorized instance workspace" };
+  }
+  const relClean = check.relative.replace(/\\/g, "/");
+  if (PROTECTED_DELETE_PATHS.has(relClean) || isSensitiveSecretPath(relClean)) {
+    return { error: `Core workspace target "${relClean}" cannot be deleted via instance_delete_file.` };
+  }
+  if (!fs2.existsSync(check.resolved)) {
+    return { error: `File not found: ${relClean}` };
+  }
+  const st = fs2.statSync(check.resolved);
+  if (st.isDirectory()) {
+    return { error: `Refusing recursive directory delete on "${relClean}". Delete individual files explicitly.` };
+  }
+  fs2.unlinkSync(check.resolved);
+  return { deleted: true, path: relClean };
+}
+async function executeInstanceProcesses() {
+  const processes = [];
+  try {
+    const { stdout } = await execFileAsync(
+      "ps",
+      ["-eo", "pid,%cpu,%mem,comm", "--sort=-%cpu"],
+      { shell: false, timeout: 4e3, env: getSanitizedChildEnv() }
+    );
+    const lines = stdout.trim().split("\n").slice(1, 21);
+    for (const line of lines) {
+      const parts = line.trim().split(/\s+/);
+      if (parts.length >= 4) {
+        processes.push({
+          pid: parts[0],
+          cpu: parts[1],
+          mem: parts[2],
+          command: parts.slice(3).join(" ")
+        });
+      }
+    }
+  } catch {
+    try {
+      const { stdout } = await execFileAsync("ps", ["-ef"], {
+        shell: false,
+        timeout: 4e3,
+        env: getSanitizedChildEnv()
+      });
+      for (const line of stdout.trim().split("\n").slice(1, 21)) {
+        processes.push({ pid: "-", cpu: "-", mem: "-", command: redactSecrets(line.trim()).redacted.slice(0, 120) });
+      }
+    } catch {
+    }
+  }
+  return {
+    platform: `${os.platform()} ${os.release()} (${os.arch()})`,
+    hostname: os.hostname(),
+    workspaceRoot: INSTANCE_WORKSPACE_ROOT,
+    nodeVersion: process.version,
+    pid: process.pid,
+    uptimeSec: Math.round(process.uptime()),
+    loadAvg: os.loadavg().map((n) => Number(n.toFixed(2))),
+    memoryMb: Math.round(process.memoryUsage().rss / (1024 * 1024)),
+    processes
+  };
+}
+async function executeInstanceExec(args) {
+  const cwdCheck = resolveConfinedPath(INSTANCE_WORKSPACE_ROOT, String(args.cwd || "."));
+  if (!cwdCheck.ok) return { error: cwdCheck.reason };
+  if (!verifyRealPathInsideRoot(cwdCheck.resolved)) {
+    return { error: "Working directory escapes authorized instance workspace" };
+  }
+  let program = "";
+  let cmdArgs = [];
+  if (args.program && typeof args.program === "string") {
+    const progCheck = tokenizeSafeCommand(args.program);
+    if (!progCheck.ok || progCheck.args.length > 0) {
+      return { error: progCheck.ok ? "Pass executable name without extra tokens in program" : progCheck.reason };
+    }
+    program = progCheck.program;
+    cmdArgs = Array.isArray(args.args) ? args.args.map((a) => String(a)) : [];
+    if (cmdArgs.some((a) => a.includes("\0"))) {
+      return { error: "Null byte not permitted in command arguments" };
+    }
+  } else {
+    const parsed = tokenizeSafeCommand(String(args.command || ""));
+    if (!parsed.ok) return { error: parsed.reason };
+    program = parsed.program;
+    cmdArgs = parsed.args;
+  }
+  const t0 = Date.now();
+  try {
+    const { stdout, stderr } = await execFileAsync(program, cmdArgs, {
+      shell: false,
+      cwd: cwdCheck.resolved,
+      env: getSanitizedChildEnv(),
+      timeout: 15e3,
+      maxBuffer: 512 * 1024
+    });
+    const cleanOut = redactSecrets(stdout || "").redacted.slice(0, 12e3);
+    const cleanErr = redactSecrets(stderr || "").redacted.slice(0, 4e3);
+    return {
+      ok: true,
+      exitCode: 0,
+      program,
+      args: cmdArgs,
+      cwd: cwdCheck.relative,
+      durationMs: Date.now() - t0,
+      stdout: cleanOut || "(no output)",
+      stderr: cleanErr || void 0
+    };
+  } catch (err) {
+    const e = err;
+    const cleanOut = redactSecrets(String(e.stdout || "")).redacted.slice(0, 8e3);
+    const cleanErr = redactSecrets(String(e.stderr || e.message || "Execution failed")).redacted.slice(0, 4e3);
+    return {
+      ok: false,
+      exitCode: typeof e.code === "number" ? e.code : 1,
+      program,
+      args: cmdArgs,
+      cwd: cwdCheck.relative,
+      durationMs: Date.now() - t0,
+      stdout: cleanOut,
+      stderr: cleanErr
+    };
+  }
+}
+
+// src/server/tools.ts
+import fs4 from "fs";
+import os2 from "os";
 
 // src/lib/localContext.ts
 function computeSystemHealthScore(metrics) {
@@ -916,8 +1548,8 @@ eventBus.publish("telemetry_record", {
 }, "system");
 
 // src/server/knowledgeStore.ts
-import fs2 from "fs";
-import path2 from "path";
+import fs3 from "fs";
+import path4 from "path";
 
 // src/lib/openUltronCore.ts
 function chunkDocumentText(text, opts = {}) {
@@ -1253,8 +1885,8 @@ function validateOllamaEndpoint(rawUrl) {
 }
 
 // src/server/knowledgeStore.ts
-var DATA_DIR2 = path2.resolve(process.cwd(), ".edith-data");
-var KNOWLEDGE_FILE = path2.join(DATA_DIR2, "knowledge.json");
+var DATA_DIR2 = path4.resolve(process.cwd(), ".edith-data");
+var KNOWLEDGE_FILE = path4.join(DATA_DIR2, "knowledge.json");
 function createSeedKnowledge() {
   const now = Date.now();
   const seedId = "src-edith-core";
@@ -1291,8 +1923,8 @@ var cachedKnowledge = null;
 function loadKnowledge() {
   if (cachedKnowledge) return cachedKnowledge;
   try {
-    if (fs2.existsSync(KNOWLEDGE_FILE)) {
-      const parsed = JSON.parse(fs2.readFileSync(KNOWLEDGE_FILE, "utf-8"));
+    if (fs3.existsSync(KNOWLEDGE_FILE)) {
+      const parsed = JSON.parse(fs3.readFileSync(KNOWLEDGE_FILE, "utf-8"));
       if (Array.isArray(parsed.sources) && Array.isArray(parsed.chunks)) {
         cachedKnowledge = { sources: parsed.sources, chunks: parsed.chunks };
         return cachedKnowledge;
@@ -1307,8 +1939,8 @@ function loadKnowledge() {
 function saveKnowledge() {
   if (!cachedKnowledge) return;
   try {
-    if (!fs2.existsSync(DATA_DIR2)) fs2.mkdirSync(DATA_DIR2, { recursive: true });
-    fs2.writeFileSync(KNOWLEDGE_FILE, JSON.stringify(cachedKnowledge, null, 2), "utf-8");
+    if (!fs3.existsSync(DATA_DIR2)) fs3.mkdirSync(DATA_DIR2, { recursive: true });
+    fs3.writeFileSync(KNOWLEDGE_FILE, JSON.stringify(cachedKnowledge, null, 2), "utf-8");
   } catch {
   }
 }
@@ -1525,6 +2157,1026 @@ function searchKnowledge(query, topK = 5) {
     hits: hits.length
   }, "knowledge_store");
   return hits;
+}
+
+// src/lib/spotify.ts
+var SPOTIFY_SCOPES = [
+  "user-read-playback-state",
+  "user-modify-playback-state",
+  "user-read-currently-playing",
+  "user-read-recently-played",
+  "user-top-read",
+  "playlist-read-private",
+  "playlist-read-collaborative",
+  "playlist-modify-private",
+  "playlist-modify-public",
+  "user-library-read",
+  "user-library-modify",
+  "user-read-private",
+  "user-read-email"
+];
+var SPOTIFY_ID_RE = /^[A-Za-z0-9]{10,40}$/;
+var SPOTIFY_URI_RE = /^spotify:(track|album|artist|playlist|show|episode):([A-Za-z0-9]{10,40})$/;
+function validateSpotifyId(raw) {
+  const trimmed = String(raw || "").trim();
+  return SPOTIFY_ID_RE.test(trimmed) ? trimmed : null;
+}
+function parseSpotifyUriOrUrl(raw) {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return null;
+  const uriMatch = SPOTIFY_URI_RE.exec(trimmed);
+  if (uriMatch) {
+    const type = uriMatch[1];
+    const id = uriMatch[2];
+    return { type, id, uri: `spotify:${type}:${id}` };
+  }
+  try {
+    const url = new URL(trimmed);
+    if (url.protocol !== "https:" || url.hostname.toLowerCase() !== "open.spotify.com") {
+      return null;
+    }
+    const parts = url.pathname.split("/").filter(Boolean).filter((p) => !/^intl-[a-z]{2}$/i.test(p));
+    if (parts.length < 2) return null;
+    const [typeRaw, idRaw] = parts;
+    const allowed = ["track", "album", "artist", "playlist", "show", "episode"];
+    if (!allowed.includes(typeRaw)) return null;
+    const id = validateSpotifyId(idRaw);
+    if (!id) return null;
+    const type = typeRaw;
+    return { type, id, uri: `spotify:${type}:${id}` };
+  } catch {
+    return null;
+  }
+}
+function clampVolume(value) {
+  if (!Number.isFinite(value)) return 50;
+  return Math.max(0, Math.min(100, Math.round(value)));
+}
+function clampSeekMs(positionMs, durationMs) {
+  const clean = Number.isFinite(positionMs) ? Math.max(0, Math.round(positionMs)) : 0;
+  if (typeof durationMs === "number" && Number.isFinite(durationMs) && durationMs > 0) {
+    return Math.min(clean, Math.max(0, Math.round(durationMs)));
+  }
+  return clean;
+}
+function sanitizeExternalSpotifyUrl(rawUrl) {
+  if (!rawUrl) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "https:") return null;
+    const host = parsed.hostname.toLowerCase();
+    const allowed = host === "open.spotify.com" || host === "i.scdn.co" || host.endsWith(".scdn.co") || host.endsWith(".spotifycdn.com") || host === "image-cdn-ak.spotifycdn.com" || host === "image-cdn-fa.spotifycdn.com";
+    return allowed ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+function mapSpotifyTrack(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw;
+  const id = typeof r.id === "string" ? r.id : "";
+  const name = typeof r.name === "string" ? r.name : "";
+  if (!name) return null;
+  const artistsArr = Array.isArray(r.artists) ? r.artists.map((a) => a && typeof a === "object" ? String(a.name || "") : "").filter(Boolean) : [];
+  const albumObj = r.album && typeof r.album === "object" ? r.album : null;
+  const images = albumObj && Array.isArray(albumObj.images) ? albumObj.images : [];
+  const firstImg = images[0] && typeof images[0] === "object" ? sanitizeExternalSpotifyUrl(String(images[0].url || "")) : null;
+  const extUrls = r.external_urls && typeof r.external_urls === "object" ? r.external_urls : null;
+  return {
+    id,
+    uri: typeof r.uri === "string" ? r.uri : id ? `spotify:track:${id}` : "",
+    name,
+    artists: artistsArr.length > 0 ? artistsArr : ["Unknown Artist"],
+    album: albumObj && typeof albumObj.name === "string" ? albumObj.name : "",
+    albumArtUrl: firstImg,
+    durationMs: typeof r.duration_ms === "number" ? r.duration_ms : 0,
+    externalUrl: extUrls ? sanitizeExternalSpotifyUrl(String(extUrls.spotify || "")) : null,
+    explicit: Boolean(r.explicit)
+  };
+}
+function mapSpotifyPlaybackState(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw;
+  const deviceObj = r.device && typeof r.device === "object" ? r.device : null;
+  const contextObj = r.context && typeof r.context === "object" ? r.context : null;
+  const repeatRaw = String(r.repeat_state || "off");
+  const repeatState = repeatRaw === "track" || repeatRaw === "context" ? repeatRaw : "off";
+  return {
+    isPlaying: Boolean(r.is_playing),
+    progressMs: typeof r.progress_ms === "number" ? Math.max(0, r.progress_ms) : 0,
+    shuffleState: Boolean(r.shuffle_state),
+    repeatState,
+    track: mapSpotifyTrack(r.item),
+    device: deviceObj ? {
+      id: typeof deviceObj.id === "string" ? deviceObj.id : null,
+      name: typeof deviceObj.name === "string" ? deviceObj.name : "Unknown Device",
+      type: typeof deviceObj.type === "string" ? deviceObj.type : "Speaker",
+      isActive: Boolean(deviceObj.is_active),
+      isRestricted: Boolean(deviceObj.is_restricted),
+      volumePercent: typeof deviceObj.volume_percent === "number" ? clampVolume(deviceObj.volume_percent) : null
+    } : null,
+    contextUri: contextObj && typeof contextObj.uri === "string" ? contextObj.uri : null,
+    updatedAt: Date.now()
+  };
+}
+function buildSpotifyAuthorizeUrl(params) {
+  const qs = new URLSearchParams({
+    client_id: params.clientId,
+    response_type: "code",
+    redirect_uri: params.redirectUri,
+    state: params.state,
+    scope: (params.scopes ?? SPOTIFY_SCOPES).join(" "),
+    code_challenge_method: "S256",
+    code_challenge: params.codeChallenge,
+    ...params.showDialog ? { show_dialog: "true" } : {}
+  });
+  return `https://accounts.spotify.com/authorize?${qs.toString()}`;
+}
+function parseSpotifyVoiceIntent(rawText) {
+  const cleaned = String(rawText || "").toLowerCase().replace(/^(?:hey|ok|okay|please)\s+/i, "").replace(/^(?:edith|e\.d\.i\.t\.h\.?)[,\s]+/i, "").replace(/\bplease\b/gi, "").replace(/[?!.]+$/g, "").replace(/\s+/g, " ").trim();
+  if (!cleaned) return null;
+  if (/^(?:what(?:'s| is)(?: this| the)? (?:song|track|music)(?: playing)?|what am i listening to|current (?:song|track)|now playing)$/.test(
+    cleaned
+  )) {
+    return { action: "now_playing" };
+  }
+  if (/^(?:pause|stop)(?: the)?(?: music| song| track| spotify| playback)?$/.test(cleaned)) {
+    return { action: "pause" };
+  }
+  if (/^(?:resume|unpause|continue)(?: the)?(?: music| song| track| spotify| playback)?$/.test(cleaned)) {
+    return { action: "resume" };
+  }
+  if (/^(?:next|skip)(?: the)?(?: song| track| music)?$/.test(cleaned) || /^change(?: the)? song$/.test(cleaned)) {
+    return { action: "next" };
+  }
+  if (/^(?:previous|prev|back|last)(?: song| track)?$/.test(cleaned) || /^go back(?: a)? (?:song|track)$/.test(cleaned)) {
+    return { action: "previous" };
+  }
+  if (/^(?:mute)(?: spotify| music| volume| the music)?$/.test(cleaned)) {
+    return { action: "mute" };
+  }
+  const volMatch = /^(?:set )?(?:spotify )?volume(?: to)? (\d{1,3})\s*%?$/.exec(cleaned);
+  if (volMatch) {
+    return { action: "volume_set", percent: clampVolume(Number(volMatch[1])) };
+  }
+  if (/^(?:volume up|turn up(?: the)?(?: music| volume| spotify)?|louder)$/.test(cleaned)) {
+    return { action: "volume_delta", delta: 15 };
+  }
+  if (/^(?:volume down|turn down(?: the)?(?: music| volume| spotify)?|quieter|softer)$/.test(cleaned)) {
+    return { action: "volume_delta", delta: -15 };
+  }
+  const shuffleMatch = /^(?:turn )?shuffle (on|off)$/.exec(cleaned) || /^(enable|disable) shuffle$/.exec(cleaned);
+  if (shuffleMatch) {
+    const val = shuffleMatch[1];
+    return { action: "shuffle", state: val === "on" || val === "enable" };
+  }
+  const repeatMatch = /^(?:set )?repeat (?:to )?(off|track|song|one|context|playlist|all)$/.exec(cleaned);
+  if (repeatMatch) {
+    const v = repeatMatch[1];
+    if (v === "track" || v === "song" || v === "one") return { action: "repeat", state: "track" };
+    if (v === "context" || v === "playlist" || v === "all") return { action: "repeat", state: "context" };
+    return { action: "repeat", state: "off" };
+  }
+  if (/^(?:like|save|heart|favorite)(?: this)?(?: song| track)$/.test(cleaned)) {
+    return { action: "like_current" };
+  }
+  const queueMatch = /^(?:add |queue )(.+?)(?: to(?: the| my)? queue)?$/.exec(cleaned);
+  if (queueMatch && /^queue\s+/.test(cleaned)) {
+    const query = queueMatch[1].replace(/\s+on spotify$/, "").trim();
+    if (query.length >= 2) return { action: "queue_query", query };
+  }
+  const playMatch = /^play (.+)$/.exec(cleaned);
+  if (playMatch) {
+    const rawTarget = playMatch[1].replace(/\s+(?:on|from|in)\s+spotify$/i, "").replace(/\b(?:music|spotify)\b$/i, "").trim();
+    if (!rawTarget || rawTarget === "the" || rawTarget === "my") {
+      return { action: "resume" };
+    }
+    return { action: "play_query", query: rawTarget };
+  }
+  return null;
+}
+function formatSpotifyApiError(status, bodyText) {
+  let apiMessage = "";
+  let reason = "";
+  try {
+    const parsed = JSON.parse(bodyText);
+    if (typeof parsed.error === "string") {
+      apiMessage = parsed.error;
+    } else if (parsed.error && typeof parsed.error === "object") {
+      apiMessage = parsed.error.message || "";
+      reason = parsed.error.reason || "";
+    }
+  } catch {
+  }
+  if (status === 401) {
+    return "Spotify access token expired or invalid. Reconnect Spotify or update SPOTIFY_ACCESS_TOKEN in Secrets.";
+  }
+  if (status === 403) {
+    if (reason === "PREMIUM_REQUIRED" || /premium/i.test(apiMessage)) {
+      return "Spotify Premium is required by Spotify for playback control commands.";
+    }
+    return apiMessage || "Spotify permission denied. Reconnect Spotify to grant required playback scopes.";
+  }
+  if (status === 404) {
+    if (reason === "NO_ACTIVE_DEVICE" || /no active device/i.test(apiMessage)) {
+      return "No active Spotify device found. Open Spotify on your phone, desktop, or web player first.";
+    }
+    return apiMessage || "Spotify resource or active device not found.";
+  }
+  if (status === 429) {
+    return "Spotify API rate limit reached. Wait a few seconds and try again.";
+  }
+  return apiMessage || `Spotify API returned HTTP ${status}.`;
+}
+
+// src/server/oauthHelpers.ts
+import crypto from "node:crypto";
+var STATE_TTL_MS = 10 * 60 * 1e3;
+var MAX_PENDING_STATES = 1e3;
+var SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1e3;
+var MAX_SESSIONS = 5e3;
+var globalStore = globalThis;
+var pendingStates = globalStore.__edithOAuthPendingStates ??= /* @__PURE__ */ new Map();
+var spotifySessions = globalStore.__edithSpotifySessions ??= /* @__PURE__ */ new Map();
+var SPOTIFY_STATE_COOKIE = "spotify_oauth_nonce";
+var SPOTIFY_SESSION_COOKIE = "spotify_oauth_session";
+function getAppUrl() {
+  const raw = (process.env["APP_URL"] || "").trim();
+  if (!raw || !raw.startsWith("http://") && !raw.startsWith("https://")) {
+    return "http://localhost:3000";
+  }
+  return raw.replace(/\/+$/, "");
+}
+function getExpectedOrigin() {
+  try {
+    return new URL(getAppUrl()).origin;
+  } catch {
+    return "http://localhost:3000";
+  }
+}
+function isAllowedRequestOrigin(originHeader) {
+  if (!originHeader) return false;
+  return originHeader === getExpectedOrigin();
+}
+function getSpotifyRedirectUri(callbackPath = "/auth/callback") {
+  return `${getAppUrl()}${callbackPath}`;
+}
+function parseCookieHeader(header) {
+  const out = {};
+  if (!header) return out;
+  for (const part of header.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (!key) continue;
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+function sha256Hex(value) {
+  return crypto.createHash("sha256").update(value, "utf8").digest("hex");
+}
+function base64UrlEncode(buf) {
+  return buf.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function createSpotifyOAuthState() {
+  const now = Date.now();
+  for (const [key, entry] of pendingStates.entries()) {
+    if (entry.expiresAt <= now) pendingStates.delete(key);
+  }
+  while (pendingStates.size >= MAX_PENDING_STATES) {
+    const oldest = pendingStates.keys().next().value;
+    if (!oldest) break;
+    pendingStates.delete(oldest);
+  }
+  const state = crypto.randomBytes(32).toString("hex");
+  const nonce = crypto.randomBytes(32).toString("hex");
+  const codeVerifier = base64UrlEncode(crypto.randomBytes(48));
+  const codeChallenge = base64UrlEncode(crypto.createHash("sha256").update(codeVerifier).digest());
+  pendingStates.set(state, {
+    nonceHash: sha256Hex(nonce),
+    codeVerifier,
+    expiresAt: now + STATE_TTL_MS
+  });
+  return { state, nonce, codeVerifier, codeChallenge };
+}
+function consumeSpotifyOAuthState(incomingState, cookieNonce) {
+  if (!incomingState || !cookieNonce) return { valid: false };
+  const entry = pendingStates.get(incomingState);
+  if (!entry) return { valid: false };
+  pendingStates.delete(incomingState);
+  if (entry.expiresAt <= Date.now()) return { valid: false };
+  const expectedBuf = Buffer.from(entry.nonceHash, "utf8");
+  const actualBuf = Buffer.from(sha256Hex(cookieNonce), "utf8");
+  const ok = expectedBuf.length === actualBuf.length && crypto.timingSafeEqual(expectedBuf, actualBuf);
+  if (!ok) return { valid: false };
+  return { valid: true, codeVerifier: entry.codeVerifier };
+}
+function saveSpotifySession(sessionId, record) {
+  const now = Date.now();
+  for (const [key, entry] of spotifySessions.entries()) {
+    if (entry.sessionExpiresAt <= now) spotifySessions.delete(key);
+  }
+  while (spotifySessions.size >= MAX_SESSIONS) {
+    const oldest = spotifySessions.keys().next().value;
+    if (!oldest) break;
+    spotifySessions.delete(oldest);
+  }
+  spotifySessions.set(sessionId, {
+    ...record,
+    sessionExpiresAt: now + SESSION_TTL_MS
+  });
+}
+function getSpotifySession(sessionId) {
+  if (!sessionId) return null;
+  const entry = spotifySessions.get(sessionId);
+  if (!entry) return null;
+  if (entry.sessionExpiresAt <= Date.now()) {
+    spotifySessions.delete(sessionId);
+    return null;
+  }
+  return entry;
+}
+function deleteSpotifySession(sessionId) {
+  if (sessionId) spotifySessions.delete(sessionId);
+}
+function renderOAuthCallbackHtml(success, errorMessage) {
+  const payload = success ? { type: "OAUTH_AUTH_SUCCESS", provider: "spotify" } : { type: "OAUTH_AUTH_ERROR", provider: "spotify", error: errorMessage || "Authentication failed" };
+  const safeJson = JSON.stringify(payload).replace(/</g, "\\u003c");
+  const statusText = success ? "Spotify connected successfully. This window will close automatically." : "Spotify authentication failed. You can close this window and try again.";
+  return `<!doctype html>
+<html>
+  <head><meta charset="utf-8" /><title>Spotify OAuth Callback</title></head>
+  <body style="font-family:system-ui,sans-serif;background:#090d14;color:#e5eef7;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;text-align:center;">
+    <script>
+      (function () {
+        var msg = ${safeJson};
+        if (window.opener) {
+          window.opener.postMessage(msg, window.location.origin);
+          window.close();
+        } else {
+          window.location.href = '/spotify';
+        }
+      })();
+    </script>
+    <p>${statusText}</p>
+  </body>
+</html>`;
+}
+
+// src/server/spotify.ts
+var SPOTIFY_API_BASE = "https://api.spotify.com/v1";
+var SPOTIFY_TOKEN_URL = "https://accounts.spotify.com/api/token";
+var globalSpotify = globalThis;
+function hasSpotifyClientCredentials() {
+  return Boolean(process.env["SPOTIFY_CLIENT_ID"]?.trim() && process.env["SPOTIFY_CLIENT_SECRET"]?.trim());
+}
+function getBasicAuthHeader() {
+  const clientId = process.env["SPOTIFY_CLIENT_ID"]?.trim();
+  const clientSecret = process.env["SPOTIFY_CLIENT_SECRET"]?.trim();
+  if (!clientId || !clientSecret) return null;
+  return `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString("base64")}`;
+}
+async function exchangeSpotifyAuthorizationCode(params) {
+  const basic = getBasicAuthHeader();
+  if (!basic) {
+    throw new Error("SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET must be set in Settings > Secrets.");
+  }
+  const resp = await fetch(SPOTIFY_TOKEN_URL, {
+    method: "POST",
+    signal: AbortSignal.timeout(1e4),
+    headers: {
+      Authorization: basic,
+      "Content-Type": "application/x-www-form-urlencoded",
+      Accept: "application/json"
+    },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      code: params.code,
+      redirect_uri: params.redirectUri,
+      code_verifier: params.codeVerifier
+    })
+  });
+  const text = await resp.text();
+  let data = {};
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new Error("Spotify token endpoint returned an invalid response.");
+  }
+  if (!resp.ok || !data.access_token) {
+    throw new Error(data.error_description || data.error || "Spotify authorization exchange failed.");
+  }
+  return {
+    accessToken: data.access_token,
+    refreshToken: data.refresh_token,
+    expiresIn: typeof data.expires_in === "number" ? data.expires_in : 3600
+  };
+}
+async function refreshSpotifyAccessToken(refreshToken) {
+  const basic = getBasicAuthHeader();
+  if (!basic) {
+    throw new Error("SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET are required to refresh the Spotify token.");
+  }
+  const resp = await fetch(SPOTIFY_TOKEN_URL, {
+    method: "POST",
+    signal: AbortSignal.timeout(1e4),
+    headers: {
+      Authorization: basic,
+      "Content-Type": "application/x-www-form-urlencoded",
+      Accept: "application/json"
+    },
+    body: new URLSearchParams({
+      grant_type: "refresh_token",
+      refresh_token: refreshToken
+    })
+  });
+  const text = await resp.text();
+  let data = {};
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new Error("Spotify refresh endpoint returned an invalid response.");
+  }
+  if (!resp.ok || !data.access_token) {
+    throw new Error(data.error_description || data.error || "Spotify token refresh failed.");
+  }
+  return {
+    accessToken: data.access_token,
+    refreshToken: data.refresh_token,
+    expiresIn: typeof data.expires_in === "number" ? data.expires_in : 3600
+  };
+}
+async function resolveAccessToken(ctx) {
+  const now = Date.now();
+  if (ctx?.sessionId) {
+    const sess = getSpotifySession(ctx.sessionId);
+    if (sess) {
+      if (sess.expiresAt > now + 6e4) {
+        return { token: sess.accessToken, source: "oauth_session" };
+      }
+      if (sess.refreshToken && hasSpotifyClientCredentials()) {
+        try {
+          const refreshed = await refreshSpotifyAccessToken(sess.refreshToken);
+          saveSpotifySession(ctx.sessionId, {
+            ...sess,
+            accessToken: refreshed.accessToken,
+            refreshToken: refreshed.refreshToken || sess.refreshToken,
+            expiresAt: now + refreshed.expiresIn * 1e3
+          });
+          return { token: refreshed.accessToken, source: "oauth_session" };
+        } catch {
+        }
+      }
+    }
+  }
+  const envRefresh = process.env["SPOTIFY_REFRESH_TOKEN"]?.trim();
+  if (envRefresh && hasSpotifyClientCredentials()) {
+    const cached = globalSpotify.__edithSpotifyEnvTokenCache;
+    if (cached && cached.expiresAt > now + 6e4) {
+      return { token: cached.accessToken, source: "env_refresh_token" };
+    }
+    try {
+      const refreshed = await refreshSpotifyAccessToken(envRefresh);
+      globalSpotify.__edithSpotifyEnvTokenCache = {
+        accessToken: refreshed.accessToken,
+        expiresAt: now + refreshed.expiresIn * 1e3
+      };
+      return { token: refreshed.accessToken, source: "env_refresh_token" };
+    } catch {
+    }
+  }
+  const envAccess = process.env["SPOTIFY_ACCESS_TOKEN"]?.trim();
+  if (envAccess) {
+    return { token: envAccess, source: "env_access_token" };
+  }
+  return null;
+}
+var SpotifyApiError = class extends Error {
+  constructor(status, message) {
+    super(message);
+    this.name = "SpotifyApiError";
+    this.status = status;
+  }
+};
+async function spotifyRequest(ctx, method, endpointPath, opts) {
+  const auth = await resolveAccessToken(ctx);
+  if (!auth) {
+    throw new SpotifyApiError(
+      401,
+      "Spotify is not connected yet. Add SPOTIFY_CLIENT_ID / SPOTIFY_CLIENT_SECRET (or SPOTIFY_ACCESS_TOKEN) in Settings > Secrets and connect in /spotify."
+    );
+  }
+  const cleanPath = endpointPath.startsWith("/") ? endpointPath : `/${endpointPath}`;
+  const url = new URL(`${SPOTIFY_API_BASE}${cleanPath}`);
+  if (opts?.query) {
+    for (const [k, v] of Object.entries(opts.query)) {
+      if (v !== void 0 && v !== "") {
+        url.searchParams.set(k, String(v));
+      }
+    }
+  }
+  const resp = await fetch(url.toString(), {
+    method,
+    signal: AbortSignal.timeout(8e3),
+    headers: {
+      Authorization: `Bearer ${auth.token}`,
+      Accept: "application/json",
+      ...opts?.body !== void 0 ? { "Content-Type": "application/json" } : {}
+    },
+    ...opts?.body !== void 0 ? { body: JSON.stringify(opts.body) } : {}
+  });
+  if (resp.status === 204 || resp.status === 202) {
+    return { status: resp.status, data: null, authSource: auth.source };
+  }
+  const text = await resp.text();
+  if (!resp.ok) {
+    throw new SpotifyApiError(resp.status, formatSpotifyApiError(resp.status, text));
+  }
+  if (!text.trim()) {
+    return { status: resp.status, data: null, authSource: auth.source };
+  }
+  try {
+    return { status: resp.status, data: JSON.parse(text), authSource: auth.source };
+  } catch {
+    return { status: resp.status, data: null, authSource: auth.source };
+  }
+}
+async function getSpotifyProfile(accessToken) {
+  const resp = await fetch(`${SPOTIFY_API_BASE}/me`, {
+    signal: AbortSignal.timeout(6e3),
+    headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json" }
+  });
+  if (!resp.ok) {
+    const text = await resp.text();
+    throw new SpotifyApiError(resp.status, formatSpotifyApiError(resp.status, text));
+  }
+  const d = await resp.json();
+  return { displayName: d.display_name || d.id, id: d.id, product: d.product };
+}
+async function getSpotifyStatus(ctx) {
+  const hasClientId = Boolean(process.env["SPOTIFY_CLIENT_ID"]?.trim());
+  const hasClientSecret = Boolean(process.env["SPOTIFY_CLIENT_SECRET"]?.trim());
+  const hasEnvAccessToken = Boolean(process.env["SPOTIFY_ACCESS_TOKEN"]?.trim());
+  const hasEnvRefreshToken = Boolean(process.env["SPOTIFY_REFRESH_TOKEN"]?.trim());
+  const base = {
+    connected: false,
+    authSource: "none",
+    hasClientId,
+    hasClientSecret,
+    hasEnvAccessToken,
+    hasEnvRefreshToken,
+    canStartOAuth: hasClientId && hasClientSecret,
+    redirectUri: getSpotifyRedirectUri("/auth/callback")
+  };
+  const auth = await resolveAccessToken(ctx);
+  if (!auth) return base;
+  if (auth.source === "oauth_session" && ctx?.sessionId) {
+    const sess = getSpotifySession(ctx.sessionId);
+    if (sess?.userDisplayName || sess?.userId) {
+      return {
+        ...base,
+        connected: true,
+        authSource: auth.source,
+        profile: {
+          displayName: sess.userDisplayName,
+          id: sess.userId,
+          product: sess.product
+        }
+      };
+    }
+  }
+  try {
+    const me = await getSpotifyProfile(auth.token);
+    return {
+      ...base,
+      connected: true,
+      authSource: auth.source,
+      profile: me
+    };
+  } catch (err) {
+    return {
+      ...base,
+      connected: false,
+      authSource: auth.source,
+      error: err.message
+    };
+  }
+}
+async function getPlaybackState(ctx) {
+  const res = await spotifyRequest(ctx, "GET", "/me/player");
+  if (!res.data) return null;
+  return mapSpotifyPlaybackState(res.data);
+}
+async function getDevicesSpotify(ctx) {
+  const res = await spotifyRequest(ctx, "GET", "/me/player/devices");
+  return (res.data?.devices ?? []).map((d) => ({
+    id: typeof d.id === "string" ? d.id : null,
+    name: typeof d.name === "string" ? d.name : "Unknown Device",
+    type: typeof d.type === "string" ? d.type : "Speaker",
+    isActive: Boolean(d.is_active),
+    isRestricted: Boolean(d.is_restricted),
+    volumePercent: typeof d.volume_percent === "number" ? clampVolume(d.volume_percent) : null
+  }));
+}
+async function resolveFallbackDeviceId(ctx, deviceId) {
+  if (deviceId) return deviceId;
+  try {
+    const devices = await getDevicesSpotify(ctx);
+    const active = devices.find((d) => d.isActive && d.id);
+    if (active?.id) return active.id;
+    const first = devices.find((d) => !d.isRestricted && d.id);
+    return first?.id ?? void 0;
+  } catch {
+    return void 0;
+  }
+}
+async function transferPlaybackSpotify(ctx, deviceId, play = true) {
+  const cleanId = String(deviceId || "").trim();
+  if (!cleanId) throw new SpotifyApiError(400, "Device ID is required.");
+  await spotifyRequest(ctx, "PUT", "/me/player", {
+    body: { device_ids: [cleanId], play: Boolean(play) }
+  });
+  return { ok: true, deviceId: cleanId };
+}
+async function playSpotify(ctx, opts) {
+  const body = {};
+  if (opts?.contextUri) {
+    body.context_uri = opts.contextUri;
+  } else if (opts?.uris && opts.uris.length > 0) {
+    body.uris = opts.uris;
+  } else if (opts?.uri) {
+    const parsed = parseSpotifyUriOrUrl(opts.uri);
+    if (parsed) {
+      if (parsed.type === "track" || parsed.type === "episode") {
+        body.uris = [parsed.uri];
+      } else {
+        body.context_uri = parsed.uri;
+      }
+    }
+  }
+  if (typeof opts?.positionMs === "number" && Number.isFinite(opts.positionMs)) {
+    body.position_ms = clampSeekMs(opts.positionMs);
+  }
+  try {
+    await spotifyRequest(ctx, "PUT", "/me/player/play", {
+      query: opts?.deviceId ? { device_id: opts.deviceId } : void 0,
+      body: Object.keys(body).length > 0 ? body : void 0
+    });
+  } catch (err) {
+    if (err instanceof SpotifyApiError && err.status === 404 && !opts?.deviceId) {
+      const fallbackDevice = await resolveFallbackDeviceId(ctx);
+      if (fallbackDevice) {
+        await spotifyRequest(ctx, "PUT", "/me/player/play", {
+          query: { device_id: fallbackDevice },
+          body: Object.keys(body).length > 0 ? body : void 0
+        });
+      } else {
+        throw err;
+      }
+    } else {
+      throw err;
+    }
+  }
+  return { ok: true, uri: opts?.uri || opts?.contextUri || opts?.uris?.[0] };
+}
+async function pauseSpotify(ctx, deviceId) {
+  await spotifyRequest(ctx, "PUT", "/me/player/pause", {
+    query: deviceId ? { device_id: deviceId } : void 0
+  });
+  return { ok: true };
+}
+async function nextTrack(ctx, deviceId) {
+  await spotifyRequest(ctx, "POST", "/me/player/next", {
+    query: deviceId ? { device_id: deviceId } : void 0
+  });
+  return { ok: true };
+}
+async function previousTrack(ctx, deviceId) {
+  await spotifyRequest(ctx, "POST", "/me/player/previous", {
+    query: deviceId ? { device_id: deviceId } : void 0
+  });
+  return { ok: true };
+}
+async function seekSpotify(ctx, positionMs, deviceId) {
+  const cleanMs = clampSeekMs(positionMs);
+  await spotifyRequest(ctx, "PUT", "/me/player/seek", {
+    query: { position_ms: cleanMs, ...deviceId ? { device_id: deviceId } : {} }
+  });
+  return { ok: true, positionMs: cleanMs };
+}
+async function setVolumeSpotify(ctx, volumePercent, deviceId) {
+  const clamped = clampVolume(volumePercent);
+  await spotifyRequest(ctx, "PUT", "/me/player/volume", {
+    query: { volume_percent: clamped, ...deviceId ? { device_id: deviceId } : {} }
+  });
+  return { ok: true, volumePercent: clamped };
+}
+async function setShuffleSpotify(ctx, state, deviceId) {
+  await spotifyRequest(ctx, "PUT", "/me/player/shuffle", {
+    query: { state: Boolean(state), ...deviceId ? { device_id: deviceId } : {} }
+  });
+  return { ok: true, shuffleState: Boolean(state) };
+}
+async function setRepeatSpotify(ctx, state, deviceId) {
+  const valid = state === "track" || state === "context" ? state : "off";
+  await spotifyRequest(ctx, "PUT", "/me/player/repeat", {
+    query: { state: valid, ...deviceId ? { device_id: deviceId } : {} }
+  });
+  return { ok: true, repeatState: valid };
+}
+function mapPlaylistItem(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw;
+  const id = typeof r.id === "string" ? r.id : "";
+  const name = typeof r.name === "string" ? r.name : "";
+  if (!id || !name) return null;
+  const imgs = Array.isArray(r.images) ? r.images : [];
+  const imgUrl = imgs[0] && typeof imgs[0] === "object" ? sanitizeExternalSpotifyUrl(String(imgs[0].url || "")) : null;
+  const ownerObj = r.owner && typeof r.owner === "object" ? r.owner : null;
+  const tracksObj = r.tracks && typeof r.tracks === "object" ? r.tracks : null;
+  const extObj = r.external_urls && typeof r.external_urls === "object" ? r.external_urls : null;
+  return {
+    id,
+    uri: typeof r.uri === "string" ? r.uri : `spotify:playlist:${id}`,
+    name,
+    description: typeof r.description === "string" ? r.description : "",
+    imageUrl: imgUrl,
+    owner: ownerObj ? String(ownerObj.display_name || ownerObj.id || "") : "",
+    trackCount: typeof tracksObj?.total === "number" ? tracksObj.total : 0,
+    isPublic: Boolean(r.public),
+    externalUrl: extObj ? sanitizeExternalSpotifyUrl(String(extObj.spotify || "")) : null
+  };
+}
+function mapArtistItem(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw;
+  const id = typeof r.id === "string" ? r.id : "";
+  const name = typeof r.name === "string" ? r.name : "";
+  if (!id || !name) return null;
+  const imgs = Array.isArray(r.images) ? r.images : [];
+  const imgUrl = imgs[0] && typeof imgs[0] === "object" ? sanitizeExternalSpotifyUrl(String(imgs[0].url || "")) : null;
+  const followersObj = r.followers && typeof r.followers === "object" ? r.followers : null;
+  const extObj = r.external_urls && typeof r.external_urls === "object" ? r.external_urls : null;
+  return {
+    id,
+    uri: typeof r.uri === "string" ? r.uri : `spotify:artist:${id}`,
+    name,
+    genres: Array.isArray(r.genres) ? r.genres.slice(0, 4).map(String) : [],
+    imageUrl: imgUrl,
+    followers: typeof followersObj?.total === "number" ? followersObj.total : 0,
+    externalUrl: extObj ? sanitizeExternalSpotifyUrl(String(extObj.spotify || "")) : null
+  };
+}
+function mapAlbumItem(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw;
+  const id = typeof r.id === "string" ? r.id : "";
+  const name = typeof r.name === "string" ? r.name : "";
+  if (!id || !name) return null;
+  const imgs = Array.isArray(r.images) ? r.images : [];
+  const imgUrl = imgs[0] && typeof imgs[0] === "object" ? sanitizeExternalSpotifyUrl(String(imgs[0].url || "")) : null;
+  const artists = Array.isArray(r.artists) ? r.artists.map((a) => a && typeof a === "object" ? String(a.name || "") : "").filter(Boolean) : [];
+  const extObj = r.external_urls && typeof r.external_urls === "object" ? r.external_urls : null;
+  return {
+    id,
+    uri: typeof r.uri === "string" ? r.uri : `spotify:album:${id}`,
+    name,
+    artists,
+    releaseDate: typeof r.release_date === "string" ? r.release_date : "",
+    totalTracks: typeof r.total_tracks === "number" ? r.total_tracks : 0,
+    imageUrl: imgUrl,
+    externalUrl: extObj ? sanitizeExternalSpotifyUrl(String(extObj.spotify || "")) : null
+  };
+}
+async function searchSpotify(ctx, query, types = ["track", "artist", "album", "playlist"], limit = 10) {
+  const cleanQuery = String(query || "").trim().slice(0, 120);
+  if (!cleanQuery) {
+    return { tracks: [], artists: [], albums: [], playlists: [] };
+  }
+  const safeLimit = Math.max(1, Math.min(25, Math.round(limit)));
+  const res = await spotifyRequest(ctx, "GET", "/search", {
+    query: { q: cleanQuery, type: types.join(","), limit: safeLimit }
+  });
+  return {
+    tracks: (res.data?.tracks?.items ?? []).map(mapSpotifyTrack).filter((x) => Boolean(x)),
+    artists: (res.data?.artists?.items ?? []).map(mapArtistItem).filter((x) => Boolean(x)),
+    albums: (res.data?.albums?.items ?? []).map(mapAlbumItem).filter((x) => Boolean(x)),
+    playlists: (res.data?.playlists?.items ?? []).map(mapPlaylistItem).filter((x) => Boolean(x))
+  };
+}
+async function playBySearchQuery(ctx, query, preferredType = "track", deviceId) {
+  const direct = parseSpotifyUriOrUrl(query);
+  if (direct) {
+    await playSpotify(ctx, { uri: direct.uri, deviceId });
+    return { ok: true, playing: direct.uri, uri: direct.uri };
+  }
+  const hits = await searchSpotify(ctx, query, [preferredType, "track", "playlist", "artist", "album"], 5);
+  const trackHit = preferredType === "track" ? hits.tracks[0] : void 0;
+  const playlistHit = preferredType === "playlist" ? hits.playlists[0] : void 0;
+  const artistHit = preferredType === "artist" ? hits.artists[0] : void 0;
+  const albumHit = preferredType === "album" ? hits.albums[0] : void 0;
+  const picked = trackHit || playlistHit || artistHit || albumHit || hits.tracks[0] || hits.playlists[0] || hits.albums[0] || hits.artists[0];
+  if (!picked) {
+    throw new SpotifyApiError(404, `No Spotify match found for "${query}".`);
+  }
+  const isTrack = "artists" in picked && "durationMs" in picked;
+  await playSpotify(ctx, isTrack ? { uris: [picked.uri], deviceId } : { contextUri: picked.uri, deviceId });
+  const label = isTrack ? `${picked.name} by ${picked.artists.join(", ")}` : picked.name;
+  return { ok: true, playing: label, uri: picked.uri };
+}
+async function getQueueSpotify(ctx) {
+  const res = await spotifyRequest(ctx, "GET", "/me/player/queue");
+  return {
+    currentlyPlaying: mapSpotifyTrack(res.data?.currently_playing),
+    queue: (res.data?.queue ?? []).map(mapSpotifyTrack).filter((x) => Boolean(x))
+  };
+}
+async function addToQueueSpotify(ctx, uriOrQuery, deviceId) {
+  let uri = "";
+  let label = "";
+  const direct = parseSpotifyUriOrUrl(uriOrQuery);
+  if (direct && (direct.type === "track" || direct.type === "episode")) {
+    uri = direct.uri;
+    label = direct.uri;
+  } else {
+    const res = await searchSpotify(ctx, uriOrQuery, ["track"], 1);
+    const first = res.tracks[0];
+    if (!first) {
+      throw new SpotifyApiError(404, `No Spotify track found to queue for "${uriOrQuery}".`);
+    }
+    uri = first.uri;
+    label = `${first.name} by ${first.artists.join(", ")}`;
+  }
+  await spotifyRequest(ctx, "POST", "/me/player/queue", {
+    query: { uri, ...deviceId ? { device_id: deviceId } : {} }
+  });
+  return { ok: true, queued: label, uri };
+}
+async function getUserPlaylists(ctx, limit = 30) {
+  const safeLimit = Math.max(1, Math.min(50, Math.round(limit)));
+  const res = await spotifyRequest(ctx, "GET", "/me/playlists", {
+    query: { limit: safeLimit }
+  });
+  return (res.data?.items ?? []).map(mapPlaylistItem).filter((x) => Boolean(x));
+}
+async function createPlaylist(ctx, params) {
+  const name = String(params.name || "").trim().slice(0, 100);
+  if (!name) throw new SpotifyApiError(400, "Playlist name is required.");
+  const meRes = await spotifyRequest(ctx, "GET", "/me");
+  const userId = meRes.data?.id;
+  if (!userId) throw new SpotifyApiError(400, "Could not determine Spotify user profile.");
+  const res = await spotifyRequest(
+    ctx,
+    "POST",
+    `/users/${encodeURIComponent(userId)}/playlists`,
+    {
+      body: {
+        name,
+        description: String(params.description || "Created by E.D.I.T.H.").slice(0, 300),
+        public: Boolean(params.isPublic)
+      }
+    }
+  );
+  const mapped = mapPlaylistItem(res.data);
+  if (!mapped) throw new SpotifyApiError(500, "Playlist created, but response could not be parsed.");
+  return mapped;
+}
+async function addTracksToPlaylist(ctx, playlistId, trackUris) {
+  const cleanId = validateSpotifyId(playlistId);
+  if (!cleanId) throw new SpotifyApiError(400, "Invalid Spotify playlist ID.");
+  const validUris = trackUris.map((u) => parseSpotifyUriOrUrl(u)?.uri).filter((u) => Boolean(u && (u.startsWith("spotify:track:") || u.startsWith("spotify:episode:")))).slice(0, 100);
+  if (validUris.length === 0) throw new SpotifyApiError(400, "At least one valid Spotify track URI is required.");
+  await spotifyRequest(ctx, "POST", `/playlists/${cleanId}/tracks`, {
+    body: { uris: validUris }
+  });
+  return { ok: true, added: validUris.length };
+}
+async function getLikedTracks(ctx, limit = 25) {
+  const safeLimit = Math.max(1, Math.min(50, Math.round(limit)));
+  const res = await spotifyRequest(ctx, "GET", "/me/tracks", {
+    query: { limit: safeLimit }
+  });
+  return (res.data?.items ?? []).map((it) => mapSpotifyTrack(it.track)).filter((x) => Boolean(x));
+}
+async function saveTrackToLibrary(ctx, trackIdOrCurrent) {
+  let trackId = trackIdOrCurrent ? validateSpotifyId(trackIdOrCurrent) : null;
+  let label = "";
+  if (!trackId && trackIdOrCurrent) {
+    const parsed = parseSpotifyUriOrUrl(trackIdOrCurrent);
+    if (parsed?.type === "track") trackId = parsed.id;
+  }
+  if (!trackId) {
+    const current = await getPlaybackState(ctx);
+    if (!current?.track?.id) {
+      throw new SpotifyApiError(404, "No song is currently playing to save to Liked Songs.");
+    }
+    trackId = current.track.id;
+    label = `${current.track.name} by ${current.track.artists.join(", ")}`;
+  }
+  await spotifyRequest(ctx, "PUT", "/me/tracks", { body: { ids: [trackId] } });
+  return { ok: true, savedTrack: label || trackId, id: trackId };
+}
+async function removeTrackFromLibrary(ctx, trackId) {
+  const cleanId = validateSpotifyId(trackId);
+  if (!cleanId) throw new SpotifyApiError(400, "Invalid Spotify track ID.");
+  await spotifyRequest(ctx, "DELETE", "/me/tracks", { body: { ids: [cleanId] } });
+  return { ok: true, id: cleanId };
+}
+async function getRecentlyPlayed(ctx, limit = 20) {
+  const safeLimit = Math.max(1, Math.min(50, Math.round(limit)));
+  const res = await spotifyRequest(
+    ctx,
+    "GET",
+    "/me/player/recently-played",
+    { query: { limit: safeLimit } }
+  );
+  const out = [];
+  for (const it of res.data?.items ?? []) {
+    const mapped = mapSpotifyTrack(it.track);
+    if (mapped) out.push({ ...mapped, playedAt: it.played_at || "" });
+  }
+  return out;
+}
+async function getTopItems(ctx, type, timeRange = "short_term", limit = 15) {
+  const safeLimit = Math.max(1, Math.min(50, Math.round(limit)));
+  const res = await spotifyRequest(ctx, "GET", `/me/top/${type}`, {
+    query: { time_range: timeRange, limit: safeLimit }
+  });
+  if (type === "tracks") {
+    return {
+      tracks: (res.data?.items ?? []).map(mapSpotifyTrack).filter((x) => Boolean(x))
+    };
+  }
+  return {
+    artists: (res.data?.items ?? []).map(mapArtistItem).filter((x) => Boolean(x))
+  };
+}
+async function executeSpotifyVoiceIntent(intent, ctx, callMe = "sir") {
+  switch (intent.action) {
+    case "now_playing": {
+      const state = await getPlaybackState(ctx);
+      if (!state?.track) return { reply: `Nothing is playing on Spotify right now, ${callMe}.`, toolName: "spotify_now_playing" };
+      const status = state.isPlaying ? "Now playing" : "Paused on";
+      return {
+        reply: `${status} ${state.track.name} by ${state.track.artists.join(" and ")}.`,
+        toolName: "spotify_now_playing"
+      };
+    }
+    case "pause":
+      await pauseSpotify(ctx);
+      return { reply: `Spotify paused, ${callMe}.`, toolName: "spotify_pause" };
+    case "resume":
+      await playSpotify(ctx);
+      return { reply: `Resuming Spotify playback, ${callMe}.`, toolName: "spotify_play" };
+    case "next": {
+      await nextTrack(ctx);
+      return { reply: `Skipped to the next track, ${callMe}.`, toolName: "spotify_skip" };
+    }
+    case "previous": {
+      await previousTrack(ctx);
+      return { reply: `Going back to the previous track, ${callMe}.`, toolName: "spotify_skip" };
+    }
+    case "mute":
+      await setVolumeSpotify(ctx, 0);
+      return { reply: `Spotify volume muted, ${callMe}.`, toolName: "spotify_volume" };
+    case "volume_set":
+      await setVolumeSpotify(ctx, intent.percent);
+      return { reply: `Spotify volume set to ${intent.percent} percent, ${callMe}.`, toolName: "spotify_volume" };
+    case "volume_delta": {
+      const state = await getPlaybackState(ctx);
+      const current = state?.device?.volumePercent ?? 50;
+      const target = clampVolume(current + intent.delta);
+      await setVolumeSpotify(ctx, target);
+      return { reply: `Spotify volume adjusted to ${target} percent, ${callMe}.`, toolName: "spotify_volume" };
+    }
+    case "shuffle":
+      await setShuffleSpotify(ctx, intent.state);
+      return { reply: `Shuffle turned ${intent.state ? "on" : "off"}, ${callMe}.`, toolName: "spotify_playback_mode" };
+    case "repeat":
+      await setRepeatSpotify(ctx, intent.state);
+      return {
+        reply: `Repeat set to ${intent.state === "off" ? "off" : intent.state}, ${callMe}.`,
+        toolName: "spotify_playback_mode"
+      };
+    case "like_current": {
+      const res = await saveTrackToLibrary(ctx);
+      return { reply: `Saved ${res.savedTrack} to your Liked Songs, ${callMe}.`, toolName: "spotify_like_track" };
+    }
+    case "queue_query": {
+      const res = await addToQueueSpotify(ctx, intent.query);
+      return { reply: `Added ${res.queued} to your Spotify queue, ${callMe}.`, toolName: "spotify_queue" };
+    }
+    case "play_query": {
+      const res = await playBySearchQuery(ctx, intent.query);
+      return { reply: `Playing ${res.playing} on Spotify, ${callMe}.`, toolName: "spotify_play" };
+    }
+  }
 }
 
 // src/server/tools.ts
@@ -1773,21 +3425,269 @@ var EDITH_FUNCTION_TOOLS = [
       },
       required: ["title", "content"]
     }
+  },
+  {
+    type: "function",
+    name: "instance_list_dir",
+    description: "List files and subdirectories inside the authorized E.D.I.T.H. instance workspace.",
+    parameters: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: 'Relative workspace path (e.g. "." or "src/components").' }
+      }
+    }
+  },
+  {
+    type: "function",
+    name: "instance_find_files",
+    description: "Find files inside the instance workspace matching a filename or path pattern.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: 'Substring to match against file paths (e.g. ".ts", "server", "hud").' },
+        directory: { type: "string", description: 'Optional relative starting directory (default ".").' },
+        limit: { type: "number", description: "Max files to return (default 40)." }
+      }
+    }
+  },
+  {
+    type: "function",
+    name: "instance_read_file",
+    description: "Read text contents from a file inside the instance workspace (secrets are automatically protected/redacted).",
+    parameters: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Relative path to the file inside the workspace." },
+        startLine: { type: "number", description: "Optional 1-indexed start line." },
+        endLine: { type: "number", description: "Optional 1-indexed end line." }
+      },
+      required: ["path"]
+    }
+  },
+  {
+    type: "function",
+    name: "instance_write_file",
+    description: "Create, overwrite, or append to a file inside the instance workspace. Requires operator approval before writing.",
+    parameters: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Relative target file path inside workspace." },
+        content: { type: "string", description: "Text content to write." },
+        mode: { type: "string", description: 'Write mode: "overwrite" (default) or "append".' }
+      },
+      required: ["path", "content"]
+    }
+  },
+  {
+    type: "function",
+    name: "instance_delete_file",
+    description: "Delete a non-critical file inside the instance workspace. Always requires critical operator approval.",
+    parameters: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Relative file path to remove." }
+      },
+      required: ["path"]
+    }
+  },
+  {
+    type: "function",
+    name: "instance_processes",
+    description: "Inspect running OS processes, memory usage, load average, Node PID, and runtime details on the instance.",
+    parameters: {
+      type: "object",
+      properties: {}
+    }
+  },
+  {
+    type: "function",
+    name: "instance_exec",
+    description: 'Execute a single direct binary command inside the instance workspace (e.g. "git status", "ls -la", "npm test", "node -v"). Always requires operator permission before running unless session-granted.',
+    parameters: {
+      type: "object",
+      properties: {
+        command: { type: "string", description: 'Single direct command string without pipes or chaining (e.g. "git status").' },
+        cwd: { type: "string", description: 'Optional relative working directory inside workspace (default ".").' }
+      },
+      required: ["command"]
+    }
+  },
+  {
+    type: "function",
+    name: "spotify_now_playing",
+    description: "Check what song is currently playing on Spotify (title, artist, album, progress, volume, shuffle, repeat, device).",
+    parameters: { type: "object", properties: {} }
+  },
+  {
+    type: "function",
+    name: "spotify_play",
+    description: "Resume Spotify playback or search and play a specific song, artist, album, or playlist.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Optional song, artist, album, playlist name, or Spotify URI/URL to play. Omit to resume current playback." },
+        type: { type: "string", description: "Optional entity hint: track, artist, album, or playlist." },
+        device_id: { type: "string", description: "Optional Spotify device ID." }
+      }
+    }
+  },
+  {
+    type: "function",
+    name: "spotify_pause",
+    description: "Pause the currently playing Spotify track.",
+    parameters: {
+      type: "object",
+      properties: { device_id: { type: "string", description: "Optional Spotify device ID." } }
+    }
+  },
+  {
+    type: "function",
+    name: "spotify_skip",
+    description: "Skip to the next song or go back to the previous song on Spotify.",
+    parameters: {
+      type: "object",
+      properties: {
+        direction: { type: "string", description: '"next" or "previous" (default "next").' },
+        device_id: { type: "string", description: "Optional Spotify device ID." }
+      }
+    }
+  },
+  {
+    type: "function",
+    name: "spotify_volume",
+    description: "Set Spotify playback volume (0 to 100 percent).",
+    parameters: {
+      type: "object",
+      properties: {
+        volume_percent: { type: "number", description: "Target volume from 0 to 100." },
+        device_id: { type: "string", description: "Optional Spotify device ID." }
+      },
+      required: ["volume_percent"]
+    }
+  },
+  {
+    type: "function",
+    name: "spotify_seek",
+    description: "Seek to a specific timestamp (in seconds) in the currently playing Spotify song.",
+    parameters: {
+      type: "object",
+      properties: {
+        position_seconds: { type: "number", description: "Target playback position in seconds." },
+        device_id: { type: "string", description: "Optional Spotify device ID." }
+      },
+      required: ["position_seconds"]
+    }
+  },
+  {
+    type: "function",
+    name: "spotify_playback_mode",
+    description: "Toggle Spotify shuffle mode or set repeat mode (off, track, or context).",
+    parameters: {
+      type: "object",
+      properties: {
+        shuffle: { type: "boolean", description: "True to enable shuffle, false to disable." },
+        repeat: { type: "string", description: 'Repeat mode: "off", "track", or "context".' },
+        device_id: { type: "string", description: "Optional Spotify device ID." }
+      }
+    }
+  },
+  {
+    type: "function",
+    name: "spotify_queue",
+    description: "View the upcoming Spotify queue or add a song to the queue by name or Spotify URI.",
+    parameters: {
+      type: "object",
+      properties: {
+        add_query: { type: "string", description: "Optional song name or Spotify URI to add to the queue." },
+        device_id: { type: "string", description: "Optional Spotify device ID." }
+      }
+    }
+  },
+  {
+    type: "function",
+    name: "spotify_search",
+    description: "Search Spotify catalog for tracks, artists, albums, or playlists.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Search query." },
+        limit: { type: "number", description: "Max results per type (default 5)." }
+      },
+      required: ["query"]
+    }
+  },
+  {
+    type: "function",
+    name: "spotify_devices",
+    description: "List connected Spotify Connect playback devices or transfer playback to a device.",
+    parameters: {
+      type: "object",
+      properties: {
+        transfer_to_device_id: { type: "string", description: "Optional device ID to transfer playback to." }
+      }
+    }
+  },
+  {
+    type: "function",
+    name: "spotify_playlists",
+    description: "List the user's Spotify playlists.",
+    parameters: {
+      type: "object",
+      properties: { limit: { type: "number", description: "Max playlists to return (default 20)." } }
+    }
+  },
+  {
+    type: "function",
+    name: "spotify_create_playlist",
+    description: "Create a new Spotify playlist and optionally add tracks matching a list of search queries.",
+    parameters: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Playlist name." },
+        description: { type: "string", description: "Optional playlist description." },
+        is_public: { type: "boolean", description: "Whether the playlist should be public (default false)." },
+        track_queries: { type: "array", items: { type: "string" }, description: "Optional song names or Spotify URIs to add." }
+      },
+      required: ["name"]
+    }
+  },
+  {
+    type: "function",
+    name: "spotify_like_track",
+    description: "Save the currently playing song (or a specified track ID/URI) to Spotify Liked Songs.",
+    parameters: {
+      type: "object",
+      properties: {
+        track_id_or_uri: { type: "string", description: "Optional Spotify track ID or URI. Omit to like the currently playing track." }
+      }
+    }
+  },
+  {
+    type: "function",
+    name: "spotify_library_stats",
+    description: "Fetch recently played tracks, Liked Songs, or top tracks/artists from Spotify.",
+    parameters: {
+      type: "object",
+      properties: {
+        kind: { type: "string", description: '"recent", "liked", "top_tracks", or "top_artists".' },
+        time_range: { type: "string", description: 'For top items: "short_term", "medium_term", or "long_term".' }
+      }
+    }
   }
 ];
 function computeMachineStats() {
   const s = loadState();
-  const totalMem = os.totalmem() / (1024 * 1024 * 1024);
-  const freeMem = os.freemem() / (1024 * 1024 * 1024);
+  const totalMem = os2.totalmem() / (1024 * 1024 * 1024);
+  const freeMem = os2.freemem() / (1024 * 1024 * 1024);
   const usedMem = Math.max(0.2, totalMem - freeMem);
-  const cpus = os.cpus();
+  const cpus = os2.cpus();
   const cpuCount = cpus.length || 1;
-  const load1 = os.loadavg()[0] ?? 0.25;
+  const load1 = os2.loadavg()[0] ?? 0.25;
   const cpuPct = Math.min(98, Math.max(4, Math.round(load1 / cpuCount * 100) || 14));
   const ramPct = Math.round(usedMem / totalMem * 100);
   let diskFreePct = 72;
   try {
-    const stat = fs3.statfsSync(process.cwd());
+    const stat = fs4.statfsSync(process.cwd());
     if (stat && stat.blocks > 0) {
       diskFreePct = Math.max(1, Math.min(99, Math.round(stat.bavail / stat.blocks * 100)));
     }
@@ -1821,7 +3721,7 @@ function computeMachineStats() {
     uptime_s: Math.floor((Date.now() - s.bootedAt) / 1e3),
     reply_ms: s.telemetry.lastReplyMs,
     totalCalls: s.telemetry.totalCalls,
-    hostArch: `${os.platform()} \xB7 ${os.arch()}`,
+    hostArch: `${os2.platform()} \xB7 ${os2.arch()}`,
     cpuModel: (cpus[0]?.model || "Neural Compute Unit").trim(),
     model: hasNvidia ? "nvidia/nemotron-3.5-lightning-30b-a3b" : "gemini-3.5-flash-lite",
     providers: { nvidia: hasNvidia, gemini: hasGemini },
@@ -2021,7 +3921,7 @@ async function runInstalledAppById(appId, input) {
   recordAction("apps", `app:${app.name}`, { query: q }, JSON.stringify(res));
   return res;
 }
-async function executeToolCall(name, args, channel = "hud") {
+async function executeToolCall(name, args, channel = "hud", ctx) {
   const s = loadState();
   const safeArgs = JSON.parse(redactSecrets(JSON.stringify(args)).redacted);
   const toolT0 = Date.now();
@@ -2035,7 +3935,17 @@ async function executeToolCall(name, args, channel = "hud") {
       safeArgs.app_id = matchedApp.id;
     }
   }
-  const risk = evaluateToolRisk(name, safeArgs);
+  const instanceEval = isInstanceTool(name) ? evaluateInstancePermission(name, safeArgs, s.instancePolicy) : null;
+  if (instanceEval?.blocked) {
+    const blockedOut = { status: "blocked", error: instanceEval.blockReason || "Action blocked by operator policy" };
+    recordAction(channel, name, safeArgs, JSON.stringify(blockedOut));
+    return { output: blockedOut };
+  }
+  const risk = instanceEval ? {
+    requiresApproval: instanceEval.requiresApproval,
+    tier: instanceEval.tier,
+    description: instanceEval.description
+  } : evaluateToolRisk(name, safeArgs);
   if (risk.requiresApproval) {
     let systemOneDecision = void 0;
     if (hasNvidiaKey()) {
@@ -2048,16 +3958,19 @@ Arguments: ${JSON.stringify(safeArgs)}`
       } catch {
       }
     }
+    const scopeKey = instanceEval?.scopeKey || buildApprovalScopeKey(name, safeArgs);
     const approvalId = `apr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    s.approvals.unshift({
+    const newApproval = {
       id: approvalId,
       action_type: name,
       tier: risk.tier,
       description: risk.description,
       payload: systemOneDecision ? { ...safeArgs, systemOneDecision } : safeArgs,
+      scopeKey,
       created_at: Date.now() / 1e3,
       status: "pending"
-    });
+    };
+    s.approvals.unshift(newApproval);
     if (name === "send_email") {
       s.drafts.unshift({
         id: `draft-${Date.now()}`,
@@ -2069,13 +3982,21 @@ Arguments: ${JSON.stringify(safeArgs)}`
       });
     }
     saveState();
+    eventBus.publish("approval_requested", {
+      id: approvalId,
+      action_type: name,
+      tier: risk.tier,
+      description: risk.description,
+      channel
+    }, channel);
     recordAction(channel, name, safeArgs, `Paused for operator approval (${risk.tier}): ${risk.description}`);
     return {
       output: {
         status: "awaiting_approval",
         approval_id: approvalId,
+        scope_key: scopeKey,
         systemOneDecision,
-        message: `Approval requested in the Approval Bell: ${risk.description}. Tell the user to approve or deny it before execution.`
+        message: `Permission required: ${risk.description}. Ask the operator to approve or deny it (they can click Approve or say "Approve").`
       },
       pendingApproval: { id: approvalId, description: risk.description }
     };
@@ -2371,6 +4292,224 @@ Arguments: ${JSON.stringify(safeArgs)}`
       }
       break;
     }
+    case "instance_list_dir": {
+      output = executeInstanceListDir({ path: args.path ? String(args.path) : "." });
+      break;
+    }
+    case "instance_find_files": {
+      output = executeInstanceFindFiles({
+        query: args.query ? String(args.query) : "",
+        directory: args.directory ? String(args.directory) : ".",
+        limit: args.limit ? Number(args.limit) : void 0
+      });
+      break;
+    }
+    case "instance_read_file": {
+      output = executeInstanceReadFile({
+        path: String(args.path || ""),
+        startLine: args.startLine ? Number(args.startLine) : void 0,
+        endLine: args.endLine ? Number(args.endLine) : void 0
+      });
+      break;
+    }
+    case "instance_write_file": {
+      output = executeInstanceWriteFile({
+        path: String(args.path || ""),
+        content: String(args.content ?? ""),
+        mode: args.mode === "append" ? "append" : "overwrite"
+      });
+      break;
+    }
+    case "instance_delete_file": {
+      output = executeInstanceDeleteFile({ path: String(args.path || "") });
+      break;
+    }
+    case "instance_processes": {
+      output = await executeInstanceProcesses();
+      break;
+    }
+    case "instance_exec": {
+      output = await executeInstanceExec({
+        command: args.command ? String(args.command) : void 0,
+        program: args.program ? String(args.program) : void 0,
+        args: Array.isArray(args.args) ? args.args.map(String) : void 0,
+        cwd: args.cwd ? String(args.cwd) : "."
+      });
+      break;
+    }
+    case "spotify_now_playing": {
+      try {
+        const state = await getPlaybackState(ctx);
+        output = state ?? { isPlaying: false, note: "Nothing is currently playing on Spotify." };
+      } catch (err) {
+        output = { error: err.message };
+      }
+      break;
+    }
+    case "spotify_play": {
+      try {
+        const query = args.query ? String(args.query).trim() : "";
+        const pref = args.type === "artist" || args.type === "album" || args.type === "playlist" ? args.type : "track";
+        const deviceId = args.device_id ? String(args.device_id) : void 0;
+        output = query ? await playBySearchQuery(ctx, query, pref, deviceId) : await playSpotify(ctx, { deviceId });
+      } catch (err) {
+        output = { error: err.message };
+      }
+      break;
+    }
+    case "spotify_pause": {
+      try {
+        output = await pauseSpotify(ctx, args.device_id ? String(args.device_id) : void 0);
+      } catch (err) {
+        output = { error: err.message };
+      }
+      break;
+    }
+    case "spotify_skip": {
+      try {
+        const dir = String(args.direction || "next").toLowerCase();
+        const deviceId = args.device_id ? String(args.device_id) : void 0;
+        output = dir === "previous" || dir === "prev" ? await previousTrack(ctx, deviceId) : await nextTrack(ctx, deviceId);
+      } catch (err) {
+        output = { error: err.message };
+      }
+      break;
+    }
+    case "spotify_volume": {
+      try {
+        output = await setVolumeSpotify(
+          ctx,
+          Number(args.volume_percent ?? 50),
+          args.device_id ? String(args.device_id) : void 0
+        );
+      } catch (err) {
+        output = { error: err.message };
+      }
+      break;
+    }
+    case "spotify_seek": {
+      try {
+        const secs = Number(args.position_seconds ?? 0);
+        output = await seekSpotify(
+          ctx,
+          Math.max(0, secs * 1e3),
+          args.device_id ? String(args.device_id) : void 0
+        );
+      } catch (err) {
+        output = { error: err.message };
+      }
+      break;
+    }
+    case "spotify_playback_mode": {
+      try {
+        const deviceId = args.device_id ? String(args.device_id) : void 0;
+        const result = { ok: true };
+        if (typeof args.shuffle === "boolean") {
+          result.shuffle = await setShuffleSpotify(ctx, args.shuffle, deviceId);
+        }
+        if (args.repeat === "off" || args.repeat === "track" || args.repeat === "context") {
+          result.repeat = await setRepeatSpotify(ctx, args.repeat, deviceId);
+        }
+        output = result;
+      } catch (err) {
+        output = { error: err.message };
+      }
+      break;
+    }
+    case "spotify_queue": {
+      try {
+        const addQ = args.add_query ? String(args.add_query).trim() : "";
+        const deviceId = args.device_id ? String(args.device_id) : void 0;
+        output = addQ ? await addToQueueSpotify(ctx, addQ, deviceId) : await getQueueSpotify(ctx);
+      } catch (err) {
+        output = { error: err.message };
+      }
+      break;
+    }
+    case "spotify_search": {
+      try {
+        output = await searchSpotify(
+          ctx,
+          String(args.query || ""),
+          ["track", "artist", "album", "playlist"],
+          args.limit ? Number(args.limit) : 5
+        );
+      } catch (err) {
+        output = { error: err.message };
+      }
+      break;
+    }
+    case "spotify_devices": {
+      try {
+        const target = args.transfer_to_device_id ? String(args.transfer_to_device_id).trim() : "";
+        output = target ? await transferPlaybackSpotify(ctx, target, true) : { devices: await getDevicesSpotify(ctx) };
+      } catch (err) {
+        output = { error: err.message };
+      }
+      break;
+    }
+    case "spotify_playlists": {
+      try {
+        output = { playlists: await getUserPlaylists(ctx, args.limit ? Number(args.limit) : 20) };
+      } catch (err) {
+        output = { error: err.message };
+      }
+      break;
+    }
+    case "spotify_create_playlist": {
+      try {
+        const pl = await createPlaylist(ctx, {
+          name: String(args.name || ""),
+          description: args.description ? String(args.description) : void 0,
+          isPublic: Boolean(args.is_public)
+        });
+        let addedCount = 0;
+        const rawQueries = Array.isArray(args.track_queries) ? args.track_queries.map(String).slice(0, 20) : [];
+        if (rawQueries.length > 0) {
+          const uris = [];
+          for (const q of rawQueries) {
+            if (q.startsWith("spotify:track:") || q.startsWith("https://open.spotify.com/track/")) {
+              uris.push(q);
+            } else {
+              const sRes = await searchSpotify(ctx, q, ["track"], 1);
+              if (sRes.tracks[0]?.uri) uris.push(sRes.tracks[0].uri);
+            }
+          }
+          if (uris.length > 0) {
+            const addRes = await addTracksToPlaylist(ctx, pl.id, uris);
+            addedCount = addRes.added;
+          }
+        }
+        output = { created: true, playlist: pl, tracksAdded: addedCount };
+      } catch (err) {
+        output = { error: err.message };
+      }
+      break;
+    }
+    case "spotify_like_track": {
+      try {
+        output = await saveTrackToLibrary(
+          ctx,
+          args.track_id_or_uri ? String(args.track_id_or_uri) : void 0
+        );
+      } catch (err) {
+        output = { error: err.message };
+      }
+      break;
+    }
+    case "spotify_library_stats": {
+      try {
+        const kind = String(args.kind || "recent").toLowerCase();
+        const range = args.time_range === "medium_term" || args.time_range === "long_term" ? args.time_range : "short_term";
+        if (kind === "liked") output = { tracks: await getLikedTracks(ctx, 20) };
+        else if (kind === "top_tracks") output = await getTopItems(ctx, "tracks", range, 15);
+        else if (kind === "top_artists") output = await getTopItems(ctx, "artists", range, 15);
+        else output = { recent: await getRecentlyPlayed(ctx, 15) };
+      } catch (err) {
+        output = { error: err.message };
+      }
+      break;
+    }
     default:
       output = { error: `Unknown tool: ${name}` };
   }
@@ -2381,6 +4520,57 @@ Arguments: ${JSON.stringify(safeArgs)}`
   }, channel);
   recordAction(channel, name, safeArgs, JSON.stringify(output));
   return { output };
+}
+async function runApprovedToolExecution(actionType, payload) {
+  switch (actionType) {
+    case "instance_list_dir":
+      return executeInstanceListDir({ path: payload.path ? String(payload.path) : "." });
+    case "instance_find_files":
+      return executeInstanceFindFiles({
+        query: payload.query ? String(payload.query) : "",
+        directory: payload.directory ? String(payload.directory) : ".",
+        limit: payload.limit ? Number(payload.limit) : void 0
+      });
+    case "instance_read_file":
+      return executeInstanceReadFile({
+        path: String(payload.path || ""),
+        startLine: payload.startLine ? Number(payload.startLine) : void 0,
+        endLine: payload.endLine ? Number(payload.endLine) : void 0
+      });
+    case "instance_write_file":
+      return executeInstanceWriteFile({
+        path: String(payload.path || ""),
+        content: String(payload.content ?? ""),
+        mode: payload.mode === "append" ? "append" : "overwrite"
+      });
+    case "instance_delete_file":
+      return executeInstanceDeleteFile({ path: String(payload.path || "") });
+    case "instance_processes":
+      return await executeInstanceProcesses();
+    case "instance_exec":
+      return await executeInstanceExec({
+        command: payload.command ? String(payload.command) : void 0,
+        program: payload.program ? String(payload.program) : void 0,
+        args: Array.isArray(payload.args) ? payload.args.map(String) : void 0,
+        cwd: payload.cwd ? String(payload.cwd) : "."
+      });
+    case "security_recon_scan":
+      return await runSafeReconScan(String(payload.target || "example.com"));
+    case "run_custom_app":
+      return await runCustomAppExecution(
+        String(payload.app_id_or_name || payload.app_id || ""),
+        String(payload.query || "")
+      );
+    case "send_email": {
+      const s = loadState();
+      const draft = s.drafts.find((d) => d.status === "pending_approval" && d.to === payload.to);
+      if (draft) draft.status = "sent";
+      saveState();
+      return { dispatched: true, to: payload.to, subject: payload.subject };
+    }
+    default:
+      return { approved: true, action: actionType, payload };
+  }
 }
 
 // src/server/nvidia.ts
@@ -2919,8 +5109,8 @@ async function runSlackEdithCommand(opts) {
 }
 
 // src/server/agentEngine.ts
-import fs4 from "fs";
-import path3 from "path";
+import fs5 from "fs";
+import path5 from "path";
 import { GoogleGenAI as GoogleGenAI2 } from "@google/genai";
 
 // src/server/componentRegistry.ts
@@ -3030,8 +5220,8 @@ function getComponentRegistrySnapshot(telegramConfigured) {
 }
 
 // src/server/agentEngine.ts
-var DATA_DIR3 = path3.resolve(process.cwd(), ".edith-data");
-var AGENTS_FILE = path3.join(DATA_DIR3, "agents.json");
+var DATA_DIR3 = path5.resolve(process.cwd(), ".edith-data");
+var AGENTS_FILE = path5.join(DATA_DIR3, "agents.json");
 function createSeedAgents() {
   const now = Date.now();
   const seedAgents = [
@@ -3124,8 +5314,8 @@ var cachedDb = null;
 function loadAgentsDb() {
   if (cachedDb) return cachedDb;
   try {
-    if (fs4.existsSync(AGENTS_FILE)) {
-      const parsed = JSON.parse(fs4.readFileSync(AGENTS_FILE, "utf-8"));
+    if (fs5.existsSync(AGENTS_FILE)) {
+      const parsed = JSON.parse(fs5.readFileSync(AGENTS_FILE, "utf-8"));
       const seed = createSeedAgents();
       cachedDb = {
         agents: Array.isArray(parsed.agents) && parsed.agents.length > 0 ? parsed.agents : seed.agents,
@@ -3145,8 +5335,8 @@ function loadAgentsDb() {
 function saveAgentsDb() {
   if (!cachedDb) return;
   try {
-    if (!fs4.existsSync(DATA_DIR3)) fs4.mkdirSync(DATA_DIR3, { recursive: true });
-    fs4.writeFileSync(AGENTS_FILE, JSON.stringify(cachedDb, null, 2), "utf-8");
+    if (!fs5.existsSync(DATA_DIR3)) fs5.mkdirSync(DATA_DIR3, { recursive: true });
+    fs5.writeFileSync(AGENTS_FILE, JSON.stringify(cachedDb, null, 2), "utf-8");
   } catch {
   }
 }
@@ -3728,12 +5918,38 @@ ${opts.customAppsSummary.map((a) => `- ${a}`).join("\n")}` : "";
   const style = opts.channel === "hud" ? opts.replyStyle === "detailed" ? "You are speaking out loud. Reply thoroughly in conversational spoken sentences without markdown, lists, code blocks, or emoji." : "You are speaking out loud. Reply concisely in 1 to 3 crisp spoken sentences without markdown, lists, code blocks, or emoji." : "Respond in clear, structured markdown when helpful, concise and accurate.";
   const langRule = opts.lang === "hi-IN" ? " Reply in simple spoken Hindi written in Devanagari script (keep English technical terms in Latin letters)." : "";
   const callMe = opts.callMe ? ` Address the user as "${opts.callMe}" occasionally.` : "";
-  const toolsBlock = opts.toolsArmed !== false ? "You have real executable apps and tools: live weather (get_weather), live webpage reader (fetch_webpage), Wikipedia lookup (wiki_lookup), GitHub repo lookup (github_lookup), live crypto/FX markets (get_market_price), memory vault (remember_fact, recall_memories, forget_memory), reminders, calendar events, email drafting/approval-gated sending, system diagnostics, security posture scans, calculator, live Google search, and user-installed custom apps/webhooks (run_custom_app). Actively use these tools whenever the user asks you to look up real information, perform a calculation, run diagnostics, open/trigger an app, or manage tasks. " : "Answer directly from your knowledge in crisp, confident sentences without mentioning tools or lookups. ";
+  const toolsBlock = opts.toolsArmed !== false ? 'You have real executable apps, Spotify music control, and Skydive instance access tools: full Spotify control (spotify_now_playing, spotify_play, spotify_pause, spotify_skip, spotify_volume, spotify_seek, spotify_playback_mode, spotify_queue, spotify_search, spotify_devices, spotify_playlists, spotify_create_playlist, spotify_like_track, spotify_library_stats), workspace file/dir tools (instance_list_dir, instance_find_files, instance_read_file, instance_write_file, instance_delete_file), live process & port inspection (instance_processes), direct instance command execution (instance_exec \u2014 requires operator permission), live weather (get_weather), webpage reader (fetch_webpage), Wikipedia lookup (wiki_lookup), GitHub repo lookup (github_lookup), crypto/FX markets (get_market_price), memory vault (remember_fact, recall_memories, forget_memory), reminders, calendar events, email drafting/sending, system diagnostics, security posture scans, calculator, Google search, and user-installed custom apps/webhooks (run_custom_app). When an action returns status awaiting_approval, clearly state what exact command or file action is awaiting permission and tell the operator to click Approve or say "Approve". ' : "Answer directly from your knowledge in crisp, confident sentences without mentioning tools or lookups. ";
   return "Your name is E.D.I.T.H. (Even Dead, I'm The Hero): a calm, sharp, resourceful tactical personal AI system. If asked who you are or who made you, say: I am E.D.I.T.H., an Artificial Intelligence created by my creator. " + toolsBlock + `${style}${langRule}${callMe}${factsBlock}${appsBlock} Current server time: ${(/* @__PURE__ */ new Date()).toLocaleString()}.`;
 }
 async function startServer() {
   const app = express();
+  app.set("trust proxy", 1);
   app.use(express.json({ limit: "12mb" }));
+  const getSpotifyCtxFromReq = (req) => {
+    const cookies = parseCookieHeader(req.headers.cookie);
+    return { sessionId: cookies[SPOTIFY_SESSION_COOKIE] };
+  };
+  const enforceSpotifyMutationOrigin = (req, res) => {
+    const ctx = getSpotifyCtxFromReq(req);
+    const originHeader = req.headers.origin;
+    if (ctx.sessionId) {
+      if (!isAllowedRequestOrigin(originHeader)) {
+        res.status(403).json({ error: "Forbidden origin" });
+        return false;
+      }
+    } else if (originHeader && !isAllowedRequestOrigin(originHeader)) {
+      res.status(403).json({ error: "Forbidden origin" });
+      return false;
+    }
+    return true;
+  };
+  const sendSpotifyError = (res, err) => {
+    if (err instanceof SpotifyApiError) {
+      res.status(err.status >= 400 && err.status < 600 ? err.status : 500).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: err?.message || "Spotify request failed" });
+  };
   app.get("/api/edith/health", (_req, res) => {
     const s = loadState();
     const hasNvidia = hasNvidiaKey();
@@ -4003,6 +6219,33 @@ ${stateStr}`,
     };
     const startMs = Date.now();
     let firstTokenMs = 0;
+    const spotifyCtx = getSpotifyCtxFromReq(req);
+    const instantSpotify = isHudFast ? parseSpotifyVoiceIntent(redaction.redacted) : null;
+    if (instantSpotify) {
+      try {
+        const spStatus = await getSpotifyStatus(spotifyCtx);
+        if (spStatus.connected) {
+          sendFrame({ type: "tool", name: "spotify_control", phase: "start" });
+          const spOut = await executeSpotifyVoiceIntent(instantSpotify, spotifyCtx, callMe);
+          firstTokenMs = Math.max(1, Date.now() - startMs);
+          sendFrame({ type: "tool", name: spOut.toolName, phase: "end", result: spOut.reply });
+          res.write(spOut.reply);
+          recordAction("hud", spOut.toolName, { intent: instantSpotify }, spOut.reply);
+          s.telemetry.totalCalls += 1;
+          s.telemetry.lastReplyMs = firstTokenMs;
+          saveState();
+          res.end();
+          return;
+        }
+      } catch (err) {
+        firstTokenMs = Math.max(1, Date.now() - startMs);
+        const errMsg = err?.message || "Spotify command failed.";
+        sendFrame({ type: "tool", name: "spotify_control", phase: "end", result: errMsg });
+        res.write(errMsg);
+        res.end();
+        return;
+      }
+    }
     if (instantHit) {
       firstTokenMs = Math.max(1, Date.now() - startMs);
       if (instantHit.toolName) {
@@ -4098,7 +6341,8 @@ Current user message: ${redaction.redacted}` : redaction.redacted;
             const execRes = await executeToolCall(
               call.name,
               call.arguments,
-              channel === "chat" ? "chat" : "hud"
+              channel === "chat" ? "chat" : "hud",
+              spotifyCtx
             );
             if (execRes.pendingApproval) {
               sendFrame({ type: "approval", id: execRes.pendingApproval.id, description: execRes.pendingApproval.description });
@@ -4199,7 +6443,8 @@ Current user message: ${redaction.redacted}` : redaction.redacted;
             const execRes = await executeToolCall(
               call.name,
               call.arguments,
-              channel === "chat" ? "chat" : "hud"
+              channel === "chat" ? "chat" : "hud",
+              spotifyCtx
             );
             if (execRes.pendingApproval) {
               sendFrame({ type: "approval", id: execRes.pendingApproval.id, description: execRes.pendingApproval.description });
@@ -4741,7 +6986,10 @@ Current user message: ${redaction.redacted}` : redaction.redacted;
   });
   app.get("/api/edith/approvals", (_req, res) => {
     const s = loadState();
-    res.json({ approvals: s.approvals.filter((a) => a.status === "pending") });
+    res.json({
+      approvals: s.approvals.filter((a) => a.status === "pending"),
+      history: s.approvals.filter((a) => a.status !== "pending").slice(0, 20)
+    });
   });
   app.post("/api/edith/approvals/:id/approve", async (req, res) => {
     const s = loadState();
@@ -4750,24 +6998,32 @@ Current user message: ${redaction.redacted}` : redaction.redacted;
       res.status(404).json({ error: "Approval not found" });
       return;
     }
-    item.status = "approved";
-    if (item.action_type === "send_email") {
-      const draft = s.drafts.find((d) => d.status === "pending_approval" && d.to === item.payload.to);
-      if (draft) draft.status = "sent";
-      recordAction("approval", "send_email", item.payload, `Approved & dispatched email to ${item.payload.to}`);
-    } else if (item.action_type === "security_recon_scan") {
-      await runSafeReconScan(String(item.payload.target || "example.com"));
-    } else if (item.action_type === "run_custom_app") {
-      const out = await runCustomAppExecution(
-        String(item.payload.app_id_or_name || item.payload.app_id || ""),
-        String(item.payload.query || "")
-      );
-      recordAction("approval", "run_custom_app", item.payload, JSON.stringify(out));
-    } else {
-      recordAction("approval", item.action_type, item.payload, `Approved: ${item.description}`);
+    if (item.status !== "pending") {
+      res.json({ ok: true, item, output: item.result ? JSON.parse(item.result) : null });
+      return;
     }
+    item.status = "approved";
+    item.resolvedAt = Date.now();
+    const allowSession = Boolean(req.body?.allowSession);
+    if (allowSession && item.scopeKey && item.action_type !== "instance_delete_file" && item.action_type !== "delete_all_memories") {
+      if (!s.instancePolicy.sessionGrants.includes(item.scopeKey)) {
+        s.instancePolicy.sessionGrants.push(item.scopeKey);
+        s.instancePolicy.updatedAt = Date.now();
+      }
+    }
+    const output = await runApprovedToolExecution(item.action_type, item.payload);
+    const resultJson = redactSecrets(JSON.stringify(output ?? { approved: true })).redacted;
+    item.result = resultJson.slice(0, 8e3);
+    recordAction("approval", item.action_type, item.payload, item.result);
     saveState();
-    res.json({ ok: true, item });
+    eventBus.publish("approval_resolved", {
+      id: item.id,
+      decision: "approved",
+      action_type: item.action_type,
+      description: item.description,
+      allowSession
+    }, "approval");
+    res.json({ ok: true, item, output, policy: s.instancePolicy });
   });
   app.post("/api/edith/approvals/:id/deny", (req, res) => {
     const s = loadState();
@@ -4777,9 +7033,76 @@ Current user message: ${redaction.redacted}` : redaction.redacted;
       return;
     }
     item.status = "denied";
+    item.resolvedAt = Date.now();
+    item.result = JSON.stringify({ denied: true, message: "Denied by operator" });
     recordAction("approval", item.action_type, item.payload, `Denied by operator: ${item.description}`);
     saveState();
+    eventBus.publish("approval_resolved", {
+      id: item.id,
+      decision: "denied",
+      action_type: item.action_type,
+      description: item.description
+    }, "approval");
     res.json({ ok: true, item });
+  });
+  app.get("/api/edith/instance/policy", (_req, res) => {
+    const s = loadState();
+    res.json({
+      policy: s.instancePolicy,
+      workspaceRoot: INSTANCE_WORKSPACE_ROOT
+    });
+  });
+  app.put("/api/edith/instance/policy", (req, res) => {
+    const s = loadState();
+    const body = req.body ?? {};
+    const validModes = ["ask_all", "ask_writes", "trusted_session"];
+    if (body.mode && validModes.includes(body.mode)) {
+      s.instancePolicy.mode = body.mode;
+    }
+    if (typeof body.allowFilesystemRead === "boolean") s.instancePolicy.allowFilesystemRead = body.allowFilesystemRead;
+    if (typeof body.allowFilesystemWrite === "boolean") s.instancePolicy.allowFilesystemWrite = body.allowFilesystemWrite;
+    if (typeof body.allowShellExec === "boolean") s.instancePolicy.allowShellExec = body.allowShellExec;
+    if (typeof body.allowProcessInspect === "boolean") s.instancePolicy.allowProcessInspect = body.allowProcessInspect;
+    if (body.revokeSessionGrants) s.instancePolicy.sessionGrants = [];
+    if (body.revokeGrant) {
+      s.instancePolicy.sessionGrants = s.instancePolicy.sessionGrants.filter((g) => g !== body.revokeGrant);
+    }
+    s.instancePolicy.updatedAt = Date.now();
+    saveState();
+    recordAction("security", "instance_policy_update", s.instancePolicy, `Policy mode: ${s.instancePolicy.mode}`);
+    res.json({ ok: true, policy: s.instancePolicy, workspaceRoot: INSTANCE_WORKSPACE_ROOT });
+  });
+  app.get("/api/edith/instance/overview", async (req, res) => {
+    const s = loadState();
+    const relPath = typeof req.query.path === "string" ? req.query.path : ".";
+    const listing = s.instancePolicy.allowFilesystemRead ? executeInstanceListDir({ path: relPath }) : { error: "Filesystem read access disabled by policy", entries: [] };
+    const processes = s.instancePolicy.allowProcessInspect ? await executeInstanceProcesses() : { processes: [], note: "Process inspection disabled by policy" };
+    res.json({
+      workspaceRoot: INSTANCE_WORKSPACE_ROOT,
+      policy: s.instancePolicy,
+      listing,
+      processes,
+      pendingApprovals: s.approvals.filter((a) => a.status === "pending"),
+      recentResolved: s.approvals.filter((a) => a.status !== "pending").slice(0, 15)
+    });
+  });
+  app.post("/api/edith/instance/queue", async (req, res) => {
+    const { tool, args = {} } = req.body ?? {};
+    const allowedInstanceTools = /* @__PURE__ */ new Set([
+      "instance_list_dir",
+      "instance_find_files",
+      "instance_read_file",
+      "instance_write_file",
+      "instance_delete_file",
+      "instance_processes",
+      "instance_exec"
+    ]);
+    if (!tool || !allowedInstanceTools.has(tool)) {
+      res.status(400).json({ error: "Valid instance tool name is required" });
+      return;
+    }
+    const result = await executeToolCall(tool, args, "hud");
+    res.json(result);
   });
   app.get("/api/edith/voice", (_req, res) => {
     const s = loadState();
@@ -5211,6 +7534,341 @@ Current user message: ${redaction.redacted}` : redaction.redacted;
     });
     res.json({ ok: true });
   });
+  const SPOTIFY_STATE_COOKIE_OPTS = {
+    httpOnly: true,
+    secure: true,
+    sameSite: "none",
+    path: "/auth/callback"
+  };
+  const SPOTIFY_SESSION_COOKIE_OPTS = {
+    httpOnly: true,
+    secure: true,
+    sameSite: "none",
+    path: "/"
+  };
+  app.get("/api/auth/spotify/status", async (req, res) => {
+    try {
+      const status = await getSpotifyStatus(getSpotifyCtxFromReq(req));
+      res.json(status);
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+  app.get("/api/auth/spotify/url", (_req, res) => {
+    const clientId = process.env["SPOTIFY_CLIENT_ID"]?.trim();
+    const clientSecret = process.env["SPOTIFY_CLIENT_SECRET"]?.trim();
+    if (!clientId || !clientSecret) {
+      res.status(400).json({
+        error: "Set SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET in Settings > Secrets first."
+      });
+      return;
+    }
+    const { state, nonce, codeChallenge } = createSpotifyOAuthState();
+    res.cookie(SPOTIFY_STATE_COOKIE, nonce, {
+      ...SPOTIFY_STATE_COOKIE_OPTS,
+      maxAge: 10 * 60 * 1e3
+    });
+    const url = buildSpotifyAuthorizeUrl({
+      clientId,
+      redirectUri: getSpotifyRedirectUri("/auth/callback"),
+      state,
+      codeChallenge,
+      showDialog: true
+    });
+    res.json({ url, redirectUri: getSpotifyRedirectUri("/auth/callback") });
+  });
+  app.get(["/auth/callback", "/auth/callback/"], async (req, res) => {
+    const error = typeof req.query["error"] === "string" ? req.query["error"] : void 0;
+    const code = typeof req.query["code"] === "string" ? req.query["code"] : void 0;
+    const state = typeof req.query["state"] === "string" ? req.query["state"] : void 0;
+    const cookies = parseCookieHeader(req.headers.cookie);
+    const cookieNonce = cookies[SPOTIFY_STATE_COOKIE];
+    res.clearCookie(SPOTIFY_STATE_COOKIE, SPOTIFY_STATE_COOKIE_OPTS);
+    const verified = consumeSpotifyOAuthState(state, cookieNonce);
+    if (error || !code || !verified.valid || !verified.codeVerifier) {
+      res.status(400).type("html").send(renderOAuthCallbackHtml(false, error || "Invalid or expired OAuth state"));
+      return;
+    }
+    try {
+      const tokens = await exchangeSpotifyAuthorizationCode({
+        code,
+        codeVerifier: verified.codeVerifier,
+        redirectUri: getSpotifyRedirectUri("/auth/callback")
+      });
+      let profile = {};
+      try {
+        profile = await getSpotifyProfile(tokens.accessToken);
+      } catch {
+      }
+      const sessionId = crypto2.randomBytes(32).toString("hex");
+      saveSpotifySession(sessionId, {
+        accessToken: tokens.accessToken,
+        refreshToken: tokens.refreshToken,
+        expiresAt: Date.now() + tokens.expiresIn * 1e3,
+        userDisplayName: profile.displayName,
+        userId: profile.id,
+        product: profile.product
+      });
+      res.cookie(SPOTIFY_SESSION_COOKIE, sessionId, {
+        ...SPOTIFY_SESSION_COOKIE_OPTS,
+        maxAge: 7 * 24 * 60 * 60 * 1e3
+      });
+      recordAction("spotify", "spotify_oauth_connected", { user: profile.displayName || profile.id || "user" }, "Spotify OAuth connected");
+      res.type("html").send(renderOAuthCallbackHtml(true));
+    } catch (err) {
+      res.status(500).type("html").send(renderOAuthCallbackHtml(false, err?.message || "Token exchange failed"));
+    }
+  });
+  app.post("/api/auth/spotify/logout", (req, res) => {
+    if (!enforceSpotifyMutationOrigin(req, res)) return;
+    const ctx = getSpotifyCtxFromReq(req);
+    deleteSpotifySession(ctx.sessionId);
+    res.clearCookie(SPOTIFY_SESSION_COOKIE, SPOTIFY_SESSION_COOKIE_OPTS);
+    recordAction("spotify", "spotify_oauth_logout", {}, "Spotify session disconnected");
+    res.json({ ok: true });
+  });
+  app.get("/api/spotify/player", async (req, res) => {
+    try {
+      const ctx = getSpotifyCtxFromReq(req);
+      const playback = await getPlaybackState(ctx);
+      res.json({ playback });
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+  app.post("/api/spotify/play", async (req, res) => {
+    if (!enforceSpotifyMutationOrigin(req, res)) return;
+    try {
+      const ctx = getSpotifyCtxFromReq(req);
+      const { query, uri, contextUri, uris, deviceId, positionMs, type } = req.body ?? {};
+      if (typeof query === "string" && query.trim()) {
+        const pref = type === "artist" || type === "album" || type === "playlist" ? type : "track";
+        const out2 = await playBySearchQuery(ctx, query.trim(), pref, deviceId ? String(deviceId) : void 0);
+        res.json(out2);
+        return;
+      }
+      const out = await playSpotify(ctx, {
+        uri: uri ? String(uri) : void 0,
+        contextUri: contextUri ? String(contextUri) : void 0,
+        uris: Array.isArray(uris) ? uris.map(String) : void 0,
+        deviceId: deviceId ? String(deviceId) : void 0,
+        positionMs: typeof positionMs === "number" ? positionMs : void 0
+      });
+      res.json(out);
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+  app.post("/api/spotify/pause", async (req, res) => {
+    if (!enforceSpotifyMutationOrigin(req, res)) return;
+    try {
+      res.json(await pauseSpotify(getSpotifyCtxFromReq(req), req.body?.deviceId ? String(req.body.deviceId) : void 0));
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+  app.post("/api/spotify/next", async (req, res) => {
+    if (!enforceSpotifyMutationOrigin(req, res)) return;
+    try {
+      res.json(await nextTrack(getSpotifyCtxFromReq(req), req.body?.deviceId ? String(req.body.deviceId) : void 0));
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+  app.post("/api/spotify/previous", async (req, res) => {
+    if (!enforceSpotifyMutationOrigin(req, res)) return;
+    try {
+      res.json(await previousTrack(getSpotifyCtxFromReq(req), req.body?.deviceId ? String(req.body.deviceId) : void 0));
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+  app.post("/api/spotify/seek", async (req, res) => {
+    if (!enforceSpotifyMutationOrigin(req, res)) return;
+    try {
+      res.json(
+        await seekSpotify(
+          getSpotifyCtxFromReq(req),
+          Number(req.body?.positionMs ?? 0),
+          req.body?.deviceId ? String(req.body.deviceId) : void 0
+        )
+      );
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+  app.post("/api/spotify/volume", async (req, res) => {
+    if (!enforceSpotifyMutationOrigin(req, res)) return;
+    try {
+      res.json(
+        await setVolumeSpotify(
+          getSpotifyCtxFromReq(req),
+          Number(req.body?.volumePercent ?? 50),
+          req.body?.deviceId ? String(req.body.deviceId) : void 0
+        )
+      );
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+  app.post("/api/spotify/shuffle", async (req, res) => {
+    if (!enforceSpotifyMutationOrigin(req, res)) return;
+    try {
+      res.json(
+        await setShuffleSpotify(
+          getSpotifyCtxFromReq(req),
+          Boolean(req.body?.state),
+          req.body?.deviceId ? String(req.body.deviceId) : void 0
+        )
+      );
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+  app.post("/api/spotify/repeat", async (req, res) => {
+    if (!enforceSpotifyMutationOrigin(req, res)) return;
+    try {
+      const mode = String(req.body?.state || "off");
+      res.json(
+        await setRepeatSpotify(
+          getSpotifyCtxFromReq(req),
+          mode,
+          req.body?.deviceId ? String(req.body.deviceId) : void 0
+        )
+      );
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+  app.get("/api/spotify/queue", async (req, res) => {
+    try {
+      res.json(await getQueueSpotify(getSpotifyCtxFromReq(req)));
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+  app.post("/api/spotify/queue", async (req, res) => {
+    if (!enforceSpotifyMutationOrigin(req, res)) return;
+    try {
+      const uriOrQuery = String(req.body?.uri || req.body?.query || "").trim();
+      if (!uriOrQuery) {
+        res.status(400).json({ error: "Track query or URI is required" });
+        return;
+      }
+      res.json(
+        await addToQueueSpotify(
+          getSpotifyCtxFromReq(req),
+          uriOrQuery,
+          req.body?.deviceId ? String(req.body.deviceId) : void 0
+        )
+      );
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+  app.get("/api/spotify/devices", async (req, res) => {
+    try {
+      res.json({ devices: await getDevicesSpotify(getSpotifyCtxFromReq(req)) });
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+  app.post("/api/spotify/transfer", async (req, res) => {
+    if (!enforceSpotifyMutationOrigin(req, res)) return;
+    try {
+      res.json(
+        await transferPlaybackSpotify(
+          getSpotifyCtxFromReq(req),
+          String(req.body?.deviceId || ""),
+          req.body?.play !== false
+        )
+      );
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+  app.get("/api/spotify/search", async (req, res) => {
+    try {
+      const q = String(req.query.q || "").trim();
+      const limit = Number(req.query.limit || 10);
+      res.json(await searchSpotify(getSpotifyCtxFromReq(req), q, ["track", "artist", "album", "playlist"], limit));
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+  app.get("/api/spotify/playlists", async (req, res) => {
+    try {
+      res.json({ playlists: await getUserPlaylists(getSpotifyCtxFromReq(req), Number(req.query.limit || 30)) });
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+  app.post("/api/spotify/playlists", async (req, res) => {
+    if (!enforceSpotifyMutationOrigin(req, res)) return;
+    try {
+      const playlist = await createPlaylist(getSpotifyCtxFromReq(req), {
+        name: String(req.body?.name || ""),
+        description: req.body?.description ? String(req.body.description) : void 0,
+        isPublic: Boolean(req.body?.isPublic)
+      });
+      res.json({ playlist });
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+  app.post("/api/spotify/playlists/:id/tracks", async (req, res) => {
+    if (!enforceSpotifyMutationOrigin(req, res)) return;
+    try {
+      const uris = Array.isArray(req.body?.uris) ? req.body.uris.map(String) : [];
+      res.json(await addTracksToPlaylist(getSpotifyCtxFromReq(req), req.params.id, uris));
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+  app.get("/api/spotify/library", async (req, res) => {
+    try {
+      const ctx = getSpotifyCtxFromReq(req);
+      const limit = Number(req.query.limit || 25);
+      res.json({ tracks: await getLikedTracks(ctx, limit) });
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+  app.put("/api/spotify/library/tracks", async (req, res) => {
+    if (!enforceSpotifyMutationOrigin(req, res)) return;
+    try {
+      const id = req.body?.trackId ? String(req.body.trackId) : void 0;
+      res.json(await saveTrackToLibrary(getSpotifyCtxFromReq(req), id));
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+  app.delete("/api/spotify/library/tracks", async (req, res) => {
+    if (!enforceSpotifyMutationOrigin(req, res)) return;
+    try {
+      res.json(await removeTrackFromLibrary(getSpotifyCtxFromReq(req), String(req.body?.trackId || "")));
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+  app.get("/api/spotify/history", async (req, res) => {
+    try {
+      const ctx = getSpotifyCtxFromReq(req);
+      const timeRange = req.query.range === "medium_term" || req.query.range === "long_term" ? req.query.range : "short_term";
+      const [recent, topTracks, topArtists] = await Promise.all([
+        getRecentlyPlayed(ctx, 15),
+        getTopItems(ctx, "tracks", timeRange, 10),
+        getTopItems(ctx, "artists", timeRange, 10)
+      ]);
+      res.json({
+        recent,
+        topTracks: topTracks.tracks ?? [],
+        topArtists: topArtists.artists ?? []
+      });
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
   if (process.env.NODE_ENV !== "production") {
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
@@ -5219,10 +7877,10 @@ Current user message: ${redaction.redacted}` : redaction.redacted;
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path4.resolve(process.cwd(), "dist");
+    const distDir = path6.resolve(process.cwd(), "dist");
     app.use(express.static(distDir));
     app.get("*", (_req, res) => {
-      res.sendFile(path4.join(distDir, "index.html"));
+      res.sendFile(path6.join(distDir, "index.html"));
     });
   }
   const httpServer = http.createServer(app);
@@ -5441,10 +8099,12 @@ Current user message: ${redaction.redacted}` : redaction.redacted;
                   for (const call of calls) {
                     const toolName = call.name || "";
                     safeSend({ type: "tool", name: toolName, phase: "start" });
+                    const liveCookies = parseCookieHeader(req.headers.cookie);
                     const execRes = await executeToolCall(
                       toolName,
                       call.args ?? {},
-                      "hud"
+                      "hud",
+                      { sessionId: liveCookies[SPOTIFY_SESSION_COOKIE] }
                     );
                     if (execRes.pendingApproval) {
                       safeSend({

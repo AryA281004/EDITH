@@ -24,7 +24,9 @@ export type EventType =
   | 'skill_execute_start'
   | 'skill_execute_end'
   | 'connector_sync_start'
-  | 'connector_sync_end';
+  | 'connector_sync_end'
+  | 'approval_requested'
+  | 'approval_resolved';
 
 export interface BusEvent {
   id: string;

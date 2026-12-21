@@ -2,11 +2,50 @@ import fs from 'fs';
 import os from 'os';
 import { isSafePublicUrl, stripHtmlToText } from '../lib/appsCatalog';
 import { evaluateToolRisk, redactSecrets } from '../lib/edithSafety';
+import {
+  buildApprovalScopeKey,
+  evaluateInstancePermission,
+  isInstanceTool,
+} from '../lib/instanceGuard';
 import { computeBrainSpeedScore, computeSystemHealthScore } from '../lib/localContext';
 import { loadState, recordAction, saveState, type ReconFinding } from './db';
 import { eventBus } from './eventBus';
+import {
+  executeInstanceDeleteFile,
+  executeInstanceExec,
+  executeInstanceFindFiles,
+  executeInstanceListDir,
+  executeInstanceProcesses,
+  executeInstanceReadFile,
+  executeInstanceWriteFile,
+} from './instanceOps';
 import { ingestContentIntoSource, searchKnowledge } from './knowledgeStore';
 import { callNvidiaSystemOne, hasNvidiaKey } from './nvidia';
+import {
+  addToQueueSpotify,
+  addTracksToPlaylist,
+  createPlaylist,
+  getDevicesSpotify,
+  getLikedTracks,
+  getPlaybackState,
+  getQueueSpotify,
+  getRecentlyPlayed,
+  getTopItems,
+  getUserPlaylists,
+  nextTrack,
+  pauseSpotify,
+  playBySearchQuery,
+  playSpotify,
+  previousTrack,
+  saveTrackToLibrary,
+  searchSpotify,
+  seekSpotify,
+  setRepeatSpotify,
+  setShuffleSpotify,
+  setVolumeSpotify,
+  transferPlaybackSpotify,
+  type SpotifyAuthContext,
+} from './spotify';
 
 export const EDITH_FUNCTION_TOOLS = [
   {
@@ -252,6 +291,254 @@ export const EDITH_FUNCTION_TOOLS = [
         content: { type: 'string', description: 'Document or note text to chunk and index.' },
       },
       required: ['title', 'content'],
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'instance_list_dir',
+    description: 'List files and subdirectories inside the authorized E.D.I.T.H. instance workspace.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Relative workspace path (e.g. "." or "src/components").' },
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'instance_find_files',
+    description: 'Find files inside the instance workspace matching a filename or path pattern.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Substring to match against file paths (e.g. ".ts", "server", "hud").' },
+        directory: { type: 'string', description: 'Optional relative starting directory (default ".").' },
+        limit: { type: 'number', description: 'Max files to return (default 40).' },
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'instance_read_file',
+    description: 'Read text contents from a file inside the instance workspace (secrets are automatically protected/redacted).',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Relative path to the file inside the workspace.' },
+        startLine: { type: 'number', description: 'Optional 1-indexed start line.' },
+        endLine: { type: 'number', description: 'Optional 1-indexed end line.' },
+      },
+      required: ['path'],
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'instance_write_file',
+    description: 'Create, overwrite, or append to a file inside the instance workspace. Requires operator approval before writing.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Relative target file path inside workspace.' },
+        content: { type: 'string', description: 'Text content to write.' },
+        mode: { type: 'string', description: 'Write mode: "overwrite" (default) or "append".' },
+      },
+      required: ['path', 'content'],
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'instance_delete_file',
+    description: 'Delete a non-critical file inside the instance workspace. Always requires critical operator approval.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Relative file path to remove.' },
+      },
+      required: ['path'],
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'instance_processes',
+    description: 'Inspect running OS processes, memory usage, load average, Node PID, and runtime details on the instance.',
+    parameters: {
+      type: 'object',
+      properties: {},
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'instance_exec',
+    description: 'Execute a single direct binary command inside the instance workspace (e.g. "git status", "ls -la", "npm test", "node -v"). Always requires operator permission before running unless session-granted.',
+    parameters: {
+      type: 'object',
+      properties: {
+        command: { type: 'string', description: 'Single direct command string without pipes or chaining (e.g. "git status").' },
+        cwd: { type: 'string', description: 'Optional relative working directory inside workspace (default ".").' },
+      },
+      required: ['command'],
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'spotify_now_playing',
+    description: 'Check what song is currently playing on Spotify (title, artist, album, progress, volume, shuffle, repeat, device).',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    type: 'function' as const,
+    name: 'spotify_play',
+    description: 'Resume Spotify playback or search and play a specific song, artist, album, or playlist.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Optional song, artist, album, playlist name, or Spotify URI/URL to play. Omit to resume current playback.' },
+        type: { type: 'string', description: 'Optional entity hint: track, artist, album, or playlist.' },
+        device_id: { type: 'string', description: 'Optional Spotify device ID.' },
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'spotify_pause',
+    description: 'Pause the currently playing Spotify track.',
+    parameters: {
+      type: 'object',
+      properties: { device_id: { type: 'string', description: 'Optional Spotify device ID.' } },
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'spotify_skip',
+    description: 'Skip to the next song or go back to the previous song on Spotify.',
+    parameters: {
+      type: 'object',
+      properties: {
+        direction: { type: 'string', description: '"next" or "previous" (default "next").' },
+        device_id: { type: 'string', description: 'Optional Spotify device ID.' },
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'spotify_volume',
+    description: 'Set Spotify playback volume (0 to 100 percent).',
+    parameters: {
+      type: 'object',
+      properties: {
+        volume_percent: { type: 'number', description: 'Target volume from 0 to 100.' },
+        device_id: { type: 'string', description: 'Optional Spotify device ID.' },
+      },
+      required: ['volume_percent'],
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'spotify_seek',
+    description: 'Seek to a specific timestamp (in seconds) in the currently playing Spotify song.',
+    parameters: {
+      type: 'object',
+      properties: {
+        position_seconds: { type: 'number', description: 'Target playback position in seconds.' },
+        device_id: { type: 'string', description: 'Optional Spotify device ID.' },
+      },
+      required: ['position_seconds'],
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'spotify_playback_mode',
+    description: 'Toggle Spotify shuffle mode or set repeat mode (off, track, or context).',
+    parameters: {
+      type: 'object',
+      properties: {
+        shuffle: { type: 'boolean', description: 'True to enable shuffle, false to disable.' },
+        repeat: { type: 'string', description: 'Repeat mode: "off", "track", or "context".' },
+        device_id: { type: 'string', description: 'Optional Spotify device ID.' },
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'spotify_queue',
+    description: 'View the upcoming Spotify queue or add a song to the queue by name or Spotify URI.',
+    parameters: {
+      type: 'object',
+      properties: {
+        add_query: { type: 'string', description: 'Optional song name or Spotify URI to add to the queue.' },
+        device_id: { type: 'string', description: 'Optional Spotify device ID.' },
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'spotify_search',
+    description: 'Search Spotify catalog for tracks, artists, albums, or playlists.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Search query.' },
+        limit: { type: 'number', description: 'Max results per type (default 5).' },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'spotify_devices',
+    description: 'List connected Spotify Connect playback devices or transfer playback to a device.',
+    parameters: {
+      type: 'object',
+      properties: {
+        transfer_to_device_id: { type: 'string', description: 'Optional device ID to transfer playback to.' },
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'spotify_playlists',
+    description: 'List the user\'s Spotify playlists.',
+    parameters: {
+      type: 'object',
+      properties: { limit: { type: 'number', description: 'Max playlists to return (default 20).' } },
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'spotify_create_playlist',
+    description: 'Create a new Spotify playlist and optionally add tracks matching a list of search queries.',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Playlist name.' },
+        description: { type: 'string', description: 'Optional playlist description.' },
+        is_public: { type: 'boolean', description: 'Whether the playlist should be public (default false).' },
+        track_queries: { type: 'array', items: { type: 'string' }, description: 'Optional song names or Spotify URIs to add.' },
+      },
+      required: ['name'],
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'spotify_like_track',
+    description: 'Save the currently playing song (or a specified track ID/URI) to Spotify Liked Songs.',
+    parameters: {
+      type: 'object',
+      properties: {
+        track_id_or_uri: { type: 'string', description: 'Optional Spotify track ID or URI. Omit to like the currently playing track.' },
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'spotify_library_stats',
+    description: 'Fetch recently played tracks, Liked Songs, or top tracks/artists from Spotify.',
+    parameters: {
+      type: 'object',
+      properties: {
+        kind: { type: 'string', description: '"recent", "liked", "top_tracks", or "top_artists".' },
+        time_range: { type: 'string', description: 'For top items: "short_term", "medium_term", or "long_term".' },
+      },
     },
   },
 ];
@@ -530,6 +817,7 @@ export async function executeToolCall(
   name: string,
   args: Record<string, unknown>,
   channel: 'hud' | 'chat' | 'agent' = 'hud',
+  ctx?: SpotifyAuthContext,
 ): Promise<{ output: unknown; pendingApproval?: { id: string; description: string } }> {
   const s = loadState();
   const safeArgs = JSON.parse(redactSecrets(JSON.stringify(args)).redacted) as Record<string, unknown>;
@@ -546,7 +834,23 @@ export async function executeToolCall(
     }
   }
 
-  const risk = evaluateToolRisk(name, safeArgs);
+  const instanceEval = isInstanceTool(name)
+    ? evaluateInstancePermission(name, safeArgs, s.instancePolicy)
+    : null;
+
+  if (instanceEval?.blocked) {
+    const blockedOut = { status: 'blocked', error: instanceEval.blockReason || 'Action blocked by operator policy' };
+    recordAction(channel, name, safeArgs, JSON.stringify(blockedOut));
+    return { output: blockedOut };
+  }
+
+  const risk = instanceEval
+    ? {
+        requiresApproval: instanceEval.requiresApproval,
+        tier: instanceEval.tier,
+        description: instanceEval.description,
+      }
+    : evaluateToolRisk(name, safeArgs);
 
   if (risk.requiresApproval) {
     let systemOneDecision: unknown = undefined;
@@ -560,16 +864,19 @@ export async function executeToolCall(
       }
     }
 
+    const scopeKey = instanceEval?.scopeKey || buildApprovalScopeKey(name, safeArgs);
     const approvalId = `apr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    s.approvals.unshift({
+    const newApproval = {
       id: approvalId,
       action_type: name,
       tier: risk.tier,
       description: risk.description,
       payload: systemOneDecision ? { ...safeArgs, systemOneDecision } : safeArgs,
+      scopeKey,
       created_at: Date.now() / 1000,
-      status: 'pending',
-    });
+      status: 'pending' as const,
+    };
+    s.approvals.unshift(newApproval);
     if (name === 'send_email') {
       s.drafts.unshift({
         id: `draft-${Date.now()}`,
@@ -581,13 +888,21 @@ export async function executeToolCall(
       });
     }
     saveState();
+    eventBus.publish('approval_requested', {
+      id: approvalId,
+      action_type: name,
+      tier: risk.tier,
+      description: risk.description,
+      channel,
+    }, channel);
     recordAction(channel, name, safeArgs, `Paused for operator approval (${risk.tier}): ${risk.description}`);
     return {
       output: {
         status: 'awaiting_approval',
         approval_id: approvalId,
+        scope_key: scopeKey,
         systemOneDecision,
-        message: `Approval requested in the Approval Bell: ${risk.description}. Tell the user to approve or deny it before execution.`,
+        message: `Permission required: ${risk.description}. Ask the operator to approve or deny it (they can click Approve or say "Approve").`,
       },
       pendingApproval: { id: approvalId, description: risk.description },
     };
@@ -903,6 +1218,238 @@ export async function executeToolCall(
       }
       break;
     }
+    case 'instance_list_dir': {
+      output = executeInstanceListDir({ path: args.path ? String(args.path) : '.' });
+      break;
+    }
+    case 'instance_find_files': {
+      output = executeInstanceFindFiles({
+        query: args.query ? String(args.query) : '',
+        directory: args.directory ? String(args.directory) : '.',
+        limit: args.limit ? Number(args.limit) : undefined,
+      });
+      break;
+    }
+    case 'instance_read_file': {
+      output = executeInstanceReadFile({
+        path: String(args.path || ''),
+        startLine: args.startLine ? Number(args.startLine) : undefined,
+        endLine: args.endLine ? Number(args.endLine) : undefined,
+      });
+      break;
+    }
+    case 'instance_write_file': {
+      output = executeInstanceWriteFile({
+        path: String(args.path || ''),
+        content: String(args.content ?? ''),
+        mode: args.mode === 'append' ? 'append' : 'overwrite',
+      });
+      break;
+    }
+    case 'instance_delete_file': {
+      output = executeInstanceDeleteFile({ path: String(args.path || '') });
+      break;
+    }
+    case 'instance_processes': {
+      output = await executeInstanceProcesses();
+      break;
+    }
+    case 'instance_exec': {
+      output = await executeInstanceExec({
+        command: args.command ? String(args.command) : undefined,
+        program: args.program ? String(args.program) : undefined,
+        args: Array.isArray(args.args) ? args.args.map(String) : undefined,
+        cwd: args.cwd ? String(args.cwd) : '.',
+      });
+      break;
+    }
+    case 'spotify_now_playing': {
+      try {
+        const state = await getPlaybackState(ctx);
+        output = state ?? { isPlaying: false, note: 'Nothing is currently playing on Spotify.' };
+      } catch (err) {
+        output = { error: (err as Error).message };
+      }
+      break;
+    }
+    case 'spotify_play': {
+      try {
+        const query = args.query ? String(args.query).trim() : '';
+        const pref =
+          args.type === 'artist' || args.type === 'album' || args.type === 'playlist'
+            ? args.type
+            : 'track';
+        const deviceId = args.device_id ? String(args.device_id) : undefined;
+        output = query
+          ? await playBySearchQuery(ctx, query, pref, deviceId)
+          : await playSpotify(ctx, { deviceId });
+      } catch (err) {
+        output = { error: (err as Error).message };
+      }
+      break;
+    }
+    case 'spotify_pause': {
+      try {
+        output = await pauseSpotify(ctx, args.device_id ? String(args.device_id) : undefined);
+      } catch (err) {
+        output = { error: (err as Error).message };
+      }
+      break;
+    }
+    case 'spotify_skip': {
+      try {
+        const dir = String(args.direction || 'next').toLowerCase();
+        const deviceId = args.device_id ? String(args.device_id) : undefined;
+        output = dir === 'previous' || dir === 'prev'
+          ? await previousTrack(ctx, deviceId)
+          : await nextTrack(ctx, deviceId);
+      } catch (err) {
+        output = { error: (err as Error).message };
+      }
+      break;
+    }
+    case 'spotify_volume': {
+      try {
+        output = await setVolumeSpotify(
+          ctx,
+          Number(args.volume_percent ?? 50),
+          args.device_id ? String(args.device_id) : undefined,
+        );
+      } catch (err) {
+        output = { error: (err as Error).message };
+      }
+      break;
+    }
+    case 'spotify_seek': {
+      try {
+        const secs = Number(args.position_seconds ?? 0);
+        output = await seekSpotify(
+          ctx,
+          Math.max(0, secs * 1000),
+          args.device_id ? String(args.device_id) : undefined,
+        );
+      } catch (err) {
+        output = { error: (err as Error).message };
+      }
+      break;
+    }
+    case 'spotify_playback_mode': {
+      try {
+        const deviceId = args.device_id ? String(args.device_id) : undefined;
+        const result: Record<string, unknown> = { ok: true };
+        if (typeof args.shuffle === 'boolean') {
+          result.shuffle = await setShuffleSpotify(ctx, args.shuffle, deviceId);
+        }
+        if (args.repeat === 'off' || args.repeat === 'track' || args.repeat === 'context') {
+          result.repeat = await setRepeatSpotify(ctx, args.repeat, deviceId);
+        }
+        output = result;
+      } catch (err) {
+        output = { error: (err as Error).message };
+      }
+      break;
+    }
+    case 'spotify_queue': {
+      try {
+        const addQ = args.add_query ? String(args.add_query).trim() : '';
+        const deviceId = args.device_id ? String(args.device_id) : undefined;
+        output = addQ
+          ? await addToQueueSpotify(ctx, addQ, deviceId)
+          : await getQueueSpotify(ctx);
+      } catch (err) {
+        output = { error: (err as Error).message };
+      }
+      break;
+    }
+    case 'spotify_search': {
+      try {
+        output = await searchSpotify(
+          ctx,
+          String(args.query || ''),
+          ['track', 'artist', 'album', 'playlist'],
+          args.limit ? Number(args.limit) : 5,
+        );
+      } catch (err) {
+        output = { error: (err as Error).message };
+      }
+      break;
+    }
+    case 'spotify_devices': {
+      try {
+        const target = args.transfer_to_device_id ? String(args.transfer_to_device_id).trim() : '';
+        output = target
+          ? await transferPlaybackSpotify(ctx, target, true)
+          : { devices: await getDevicesSpotify(ctx) };
+      } catch (err) {
+        output = { error: (err as Error).message };
+      }
+      break;
+    }
+    case 'spotify_playlists': {
+      try {
+        output = { playlists: await getUserPlaylists(ctx, args.limit ? Number(args.limit) : 20) };
+      } catch (err) {
+        output = { error: (err as Error).message };
+      }
+      break;
+    }
+    case 'spotify_create_playlist': {
+      try {
+        const pl = await createPlaylist(ctx, {
+          name: String(args.name || ''),
+          description: args.description ? String(args.description) : undefined,
+          isPublic: Boolean(args.is_public),
+        });
+        let addedCount = 0;
+        const rawQueries = Array.isArray(args.track_queries) ? args.track_queries.map(String).slice(0, 20) : [];
+        if (rawQueries.length > 0) {
+          const uris: string[] = [];
+          for (const q of rawQueries) {
+            if (q.startsWith('spotify:track:') || q.startsWith('https://open.spotify.com/track/')) {
+              uris.push(q);
+            } else {
+              const sRes = await searchSpotify(ctx, q, ['track'], 1);
+              if (sRes.tracks[0]?.uri) uris.push(sRes.tracks[0].uri);
+            }
+          }
+          if (uris.length > 0) {
+            const addRes = await addTracksToPlaylist(ctx, pl.id, uris);
+            addedCount = addRes.added;
+          }
+        }
+        output = { created: true, playlist: pl, tracksAdded: addedCount };
+      } catch (err) {
+        output = { error: (err as Error).message };
+      }
+      break;
+    }
+    case 'spotify_like_track': {
+      try {
+        output = await saveTrackToLibrary(
+          ctx,
+          args.track_id_or_uri ? String(args.track_id_or_uri) : undefined,
+        );
+      } catch (err) {
+        output = { error: (err as Error).message };
+      }
+      break;
+    }
+    case 'spotify_library_stats': {
+      try {
+        const kind = String(args.kind || 'recent').toLowerCase();
+        const range =
+          args.time_range === 'medium_term' || args.time_range === 'long_term'
+            ? args.time_range
+            : 'short_term';
+        if (kind === 'liked') output = { tracks: await getLikedTracks(ctx, 20) };
+        else if (kind === 'top_tracks') output = await getTopItems(ctx, 'tracks', range, 15);
+        else if (kind === 'top_artists') output = await getTopItems(ctx, 'artists', range, 15);
+        else output = { recent: await getRecentlyPlayed(ctx, 15) };
+      } catch (err) {
+        output = { error: (err as Error).message };
+      }
+      break;
+    }
     default:
       output = { error: `Unknown tool: ${name}` };
   }
@@ -914,4 +1461,62 @@ export async function executeToolCall(
   }, channel);
   recordAction(channel, name, safeArgs, JSON.stringify(output));
   return { output };
+}
+
+/**
+ * Executes a previously queued ApprovalItem directly after explicit operator permission.
+ */
+export async function runApprovedToolExecution(
+  actionType: string,
+  payload: Record<string, unknown>,
+): Promise<unknown> {
+  switch (actionType) {
+    case 'instance_list_dir':
+      return executeInstanceListDir({ path: payload.path ? String(payload.path) : '.' });
+    case 'instance_find_files':
+      return executeInstanceFindFiles({
+        query: payload.query ? String(payload.query) : '',
+        directory: payload.directory ? String(payload.directory) : '.',
+        limit: payload.limit ? Number(payload.limit) : undefined,
+      });
+    case 'instance_read_file':
+      return executeInstanceReadFile({
+        path: String(payload.path || ''),
+        startLine: payload.startLine ? Number(payload.startLine) : undefined,
+        endLine: payload.endLine ? Number(payload.endLine) : undefined,
+      });
+    case 'instance_write_file':
+      return executeInstanceWriteFile({
+        path: String(payload.path || ''),
+        content: String(payload.content ?? ''),
+        mode: payload.mode === 'append' ? 'append' : 'overwrite',
+      });
+    case 'instance_delete_file':
+      return executeInstanceDeleteFile({ path: String(payload.path || '') });
+    case 'instance_processes':
+      return await executeInstanceProcesses();
+    case 'instance_exec':
+      return await executeInstanceExec({
+        command: payload.command ? String(payload.command) : undefined,
+        program: payload.program ? String(payload.program) : undefined,
+        args: Array.isArray(payload.args) ? payload.args.map(String) : undefined,
+        cwd: payload.cwd ? String(payload.cwd) : '.',
+      });
+    case 'security_recon_scan':
+      return await runSafeReconScan(String(payload.target || 'example.com'));
+    case 'run_custom_app':
+      return await runCustomAppExecution(
+        String(payload.app_id_or_name || payload.app_id || ''),
+        String(payload.query || ''),
+      );
+    case 'send_email': {
+      const s = loadState();
+      const draft = s.drafts.find((d) => d.status === 'pending_approval' && d.to === payload.to);
+      if (draft) draft.status = 'sent';
+      saveState();
+      return { dispatched: true, to: payload.to, subject: payload.subject };
+    }
+    default:
+      return { approved: true, action: actionType, payload };
+  }
 }

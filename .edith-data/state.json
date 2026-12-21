@@ -64,6 +64,78 @@
   "drafts": [],
   "actions": [
     {
+      "id": "act-1797829041677-dgja",
+      "ts": 1797829041,
+      "channel": "approval",
+      "tool": "instance_exec",
+      "args": "{\"command\":\"ls; echo pwned\"}",
+      "result": "{\"error\":\"Shell operator \\\";\\\" is blocked for direct execution. Run one structured command at a time without pipes or chaining.\"}",
+      "redacted": false
+    },
+    {
+      "id": "act-1797829041672-v3p3",
+      "ts": 1797829041,
+      "channel": "hud",
+      "tool": "instance_exec",
+      "args": "{\"command\":\"ls; echo pwned\"}",
+      "result": "Paused for operator approval (high): Run command in instance: ls; echo pwned",
+      "redacted": false
+    },
+    {
+      "id": "act-1797829041567-2j8g",
+      "ts": 1797829041,
+      "channel": "approval",
+      "tool": "instance_exec",
+      "args": "{\"command\":\"node -v\"}",
+      "result": "{\"ok\":true,\"exitCode\":0,\"program\":\"node\",\"args\":[\"-v\"],\"cwd\":\".\",\"durationMs\":17,\"stdout\":\"v22.24.0\\n\"}",
+      "redacted": false
+    },
+    {
+      "id": "act-1797829041544-56ar",
+      "ts": 1797829041,
+      "channel": "hud",
+      "tool": "instance_exec",
+      "args": "{\"command\":\"node -v\"}",
+      "result": "Paused for operator approval (high): Run command in instance: node -v",
+      "redacted": false
+    },
+    {
+      "id": "act-1797829040968-us8e",
+      "ts": 1797829040,
+      "channel": "hud",
+      "tool": "instance_read_file",
+      "args": "{\"path\":\".edith-data/state.json\"}",
+      "result": "{\"error\":\"Access to protected secret/state file \\\".edith-data/state.json\\\" is denied.\"}",
+      "redacted": false
+    },
+    {
+      "id": "act-1797829040962-en9o",
+      "ts": 1797829040,
+      "channel": "hud",
+      "tool": "instance_read_file",
+      "args": "{\"path\":\"../../etc/passwd\"}",
+      "result": "{\"error\":\"Path \\\"../../etc/passwd\\\" escapes authorized instance workspace (/app/applet)\"}",
+      "redacted": false
+    },
+    {
+      "id": "act-1797829031570-7r80",
+      "ts": 1797829031,
+      "channel": "slack",
+      "tool": "socket_connected",
+      "args": "{}",
+      "result": "Connected outbound to Slack Socket Mode",
+      "redacted": false
+    },
+    {
+      "id": "act-1797828875913-fdfq",
+      "ts": 1797828875,
+      "channel": "slack",
+      "tool": "socket_connected",
+      "args": "{}",
+      "result": "Connected outbound to Slack Socket Mode",
+      "redacted": false
+    },
+    {
       "id": "act-1797575197666-50uo",
       "ts": 1797575197,
       "channel": "hud",
@@ -513,7 +585,36 @@
       "result": "E.D.I.T.H. neural core initialized with safety redaction and tool registry."
     }
   ],
-  "approvals": [],
+  "approvals": [
+    {
+      "id": "apr-1797829041670-gsov",
+      "action_type": "instance_exec",
+      "tier": "high",
+      "description": "Run command in instance: ls; echo pwned",
+      "payload": {
+        "command": "ls; echo pwned"
+      },
+      "scopeKey": "instance_exec:ls;",
+      "created_at": 1797829041.671,
+      "status": "approved",
+      "resolvedAt": 1797829041677,
+      "result": "{\"error\":\"Shell operator \\\";\\\" is blocked for direct execution. Run one structured command at a time without pipes or chaining.\"}"
+    },
+    {
+      "id": "apr-1797829041544-fvkm",
+      "action_type": "instance_exec",
+      "tier": "high",
+      "description": "Run command in instance: node -v",
+      "payload": {
+        "command": "node -v"
+      },
+      "scopeKey": "instance_exec:node",
+      "created_at": 1797829041.544,
+      "status": "approved",
+      "resolvedAt": 1797829041549,
+      "result": "{\"ok\":true,\"exitCode\":0,\"program\":\"node\",\"args\":[\"-v\"],\"cwd\":\".\",\"durationMs\":17,\"stdout\":\"v22.24.0\\n\"}"
+    }
+  ],
   "apps": [
     {
       "id": "app-weather",
@@ -692,6 +793,15 @@
       "durationMs": 6778
     }
   ],
+  "instancePolicy": {
+    "mode": "ask_writes",
+    "allowFilesystemRead": true,
+    "allowFilesystemWrite": true,
+    "allowShellExec": true,
+    "allowProcessInspect": true,
+    "sessionGrants": [],
+    "updatedAt": 0
+  },
   "telemetry": {
     "totalCalls": 52,
     "lastReplyMs": 4041

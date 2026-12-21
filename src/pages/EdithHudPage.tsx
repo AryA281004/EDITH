@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import {
   Box,
+  Disc3,
   Eye,
   History,
   LayoutGrid,
@@ -9,6 +10,7 @@ import {
   MicOff,
   Send,
   Settings2,
+  Shield,
   Sparkles,
   Square,
   Volume2,
@@ -1821,7 +1823,46 @@ export function EdithHudPage() {
             <LayoutGrid size={18} />
           </button>
 
-          <ApprovalBell inline />
+          <button
+            type="button"
+            className="jv-icon"
+            onClick={() => navigate('/instance')}
+            aria-label="Skydive Instance Access"
+            title="Skydive Instance Access & Permissions"
+          >
+            <Shield size={18} />
+          </button>
+
+          <button
+            type="button"
+            className="jv-icon"
+            onClick={() => navigate('/spotify')}
+            aria-label="Spotify Control Center"
+            title="Spotify Music Control & Playlists"
+          >
+            <Disc3 size={18} />
+          </button>
+
+          <ApprovalBell
+            inline
+            onResolved={(action, item, output) => {
+              if (action === 'approved') {
+                const outObj = output && typeof output === 'object' ? (output as Record<string, unknown>) : null;
+                const snippet =
+                  outObj && typeof outObj.stdout === 'string' && outObj.stdout.trim()
+                    ? ` Output: ${outObj.stdout.trim().slice(0, 220)}`
+                    : outObj && outObj.written
+                      ? ` Saved ${String(outObj.path || '')}.`
+                      : outObj && outObj.deleted
+                        ? ` Removed ${String(outObj.path || '')}.`
+                        : '';
+                say({ role: 'system', text: `Approved & executed: ${item.description}.${snippet}` });
+                void fetchStats();
+              } else {
+                say({ role: 'system', text: `Denied: ${item.description}.` });
+              }
+            }}
+          />
 
           <button
             type="button"

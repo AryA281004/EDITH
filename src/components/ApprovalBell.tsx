@@ -1,5 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { Bell, CheckCircle, XCircle, Clock, ChevronDown, ChevronUp } from 'lucide-react';
+import { useNavigate } from 'react-router';
+import { Bell, CheckCircle, XCircle, Clock, ChevronDown, ChevronUp, ShieldCheck, ShieldAlert } from 'lucide-react';
+import { toast } from 'sonner';
 import { useAppStore } from '../lib/store';
 
 export interface PendingApproval {
@@ -8,7 +10,9 @@ export interface PendingApproval {
   tier: 'low' | 'medium' | 'high' | 'critical';
   description: string;
   payload: Record<string, unknown>;
+  scopeKey?: string;
   created_at: number;
+  result?: string;
 }
 
 const TIER_STYLES: Record<string, { bg: string; color: string; label: string }> = {
@@ -30,8 +34,9 @@ export function ApprovalBell({
   onResolved,
 }: {
   inline?: boolean;
-  onResolved?: (action: 'approved' | 'denied', item: PendingApproval) => void;
+  onResolved?: (action: 'approved' | 'denied', item: PendingApproval, output?: unknown) => void;
 }) {
+  const navigate = useNavigate();
   const [approvals, setApprovals] = useState<PendingApproval[]>([]);
   const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -54,7 +59,7 @@ export function ApprovalBell({
 
   useEffect(() => {
     void loadApprovals();
-    const id = setInterval(() => void loadApprovals(), 4000);
+    const id = setInterval(() => void loadApprovals(), 3500);
     return () => clearInterval(id);
   }, [loadApprovals]);
 
@@ -68,17 +73,40 @@ export function ApprovalBell({
     return () => document.removeEventListener('mousedown', onDown);
   }, []);
 
-  const handleAction = async (item: PendingApproval, decision: 'approve' | 'deny') => {
+  const handleAction = async (
+    item: PendingApproval,
+    decision: 'approve' | 'deny',
+    allowSession = false,
+  ) => {
     setProcessing((p) => ({ ...p, [item.id]: true }));
     try {
-      const r = await fetch(`/api/edith/approvals/${item.id}/${decision}`, { method: 'POST' });
+      const r = await fetch(`/api/edith/approvals/${item.id}/${decision}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: decision === 'approve' ? JSON.stringify({ allowSession }) : undefined,
+      });
       if (r.ok) {
+        const data = (await r.json().catch(() => ({}))) as { output?: Record<string, unknown> };
         setApprovals((prev) => {
           const next = prev.filter((a) => a.id !== item.id);
           setPendingApprovalsCount(next.length);
           return next;
         });
-        onResolved?.(decision === 'approve' ? 'approved' : 'denied', item);
+        if (decision === 'approve') {
+          const outErr = data.output && typeof data.output.error === 'string' ? data.output.error : '';
+          if (outErr) {
+            toast.error(`Executed with error: ${outErr}`);
+          } else {
+            toast.success(
+              allowSession
+                ? `Approved & granted for session: ${item.scopeKey || item.action_type}`
+                : `Executed: ${item.description}`,
+            );
+          }
+        } else {
+          toast.info(`Denied: ${item.description}`);
+        }
+        onResolved?.(decision === 'approve' ? 'approved' : 'denied', item, data.output);
       }
     } finally {
       setProcessing((p) => ({ ...p, [item.id]: false }));
@@ -94,10 +122,10 @@ export function ApprovalBell({
         onClick={() => setOpen((o) => !o)}
         className="relative flex items-center justify-center w-10 h-10 rounded-xl border transition-colors cursor-pointer"
         aria-label={`Agent approvals (${count} pending)`}
-        title="Approval Gate — review sensitive actions"
+        title="Approval Gate — review sensitive instance actions"
         style={{
-          borderColor: count > 0 ? 'rgba(255, 107, 107, 0.45)' : 'var(--color-border)',
-          background: count > 0 ? 'rgba(255, 107, 107, 0.12)' : 'var(--color-bg-secondary)',
+          borderColor: count > 0 ? 'rgba(255, 107, 107, 0.5)' : 'var(--color-border)',
+          background: count > 0 ? 'rgba(255, 107, 107, 0.14)' : 'var(--color-bg-secondary)',
           color: count > 0 ? '#ff6b6b' : 'var(--color-text-secondary)',
         }}
       >
@@ -114,7 +142,7 @@ export function ApprovalBell({
 
       {open && (
         <div
-          className="absolute right-0 top-full mt-2 w-[350px] max-h-[460px] rounded-xl shadow-2xl overflow-hidden flex flex-col z-50"
+          className="absolute right-0 top-full mt-2 w-[380px] max-w-[92vw] max-h-[500px] rounded-xl shadow-2xl overflow-hidden flex flex-col z-50"
           style={{
             background: 'var(--color-surface)',
             border: '1px solid var(--color-border)',
@@ -126,27 +154,58 @@ export function ApprovalBell({
             style={{ borderBottom: '1px solid var(--color-border)' }}
           >
             <div className="flex items-center gap-2">
-              <Bell size={14} style={{ color: 'var(--color-accent)' }} />
+              <ShieldAlert size={14} style={{ color: 'var(--color-accent)' }} />
               <span className="text-sm font-semibold">Approval Gate</span>
             </div>
-            <span className="text-xs hud-mono" style={{ color: count > 0 ? '#ff6b6b' : 'var(--color-text-secondary)' }}>
-              {count} pending
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="text-xs hud-mono" style={{ color: count > 0 ? '#ff6b6b' : 'var(--color-text-secondary)' }}>
+                {count} pending
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false);
+                  navigate('/instance');
+                }}
+                className="text-[11px] hud-mono px-2 py-0.5 rounded border cursor-pointer hover:opacity-85"
+                style={{
+                  borderColor: 'var(--color-border)',
+                  color: 'var(--color-accent)',
+                }}
+              >
+                Console
+              </button>
+            </div>
           </div>
 
           <div className="overflow-y-auto flex-1">
             {count === 0 ? (
-              <div className="flex flex-col items-center justify-center py-10 gap-2">
+              <div className="flex flex-col items-center justify-center py-9 gap-2 px-4 text-center">
                 <CheckCircle size={24} style={{ color: 'var(--color-text-tertiary)', opacity: 0.5 }} />
                 <span className="text-sm" style={{ color: 'var(--color-text-secondary)' }}>
-                  No pending approvals
+                  No pending permissions
                 </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpen(false);
+                    navigate('/instance');
+                  }}
+                  className="mt-1 text-xs font-medium cursor-pointer underline underline-offset-4"
+                  style={{ color: 'var(--color-accent)' }}
+                >
+                  Open Skydive Instance Access
+                </button>
               </div>
             ) : (
               approvals.map((action, idx) => {
                 const tier = TIER_STYLES[action.tier] ?? TIER_STYLES.medium;
                 const isExpanded = !!expanded[action.id];
                 const isLoading = !!processing[action.id];
+                const canAllowSession =
+                  Boolean(action.scopeKey) &&
+                  action.action_type !== 'instance_delete_file' &&
+                  action.action_type !== 'delete_all_memories';
                 return (
                   <div
                     key={action.id}
@@ -173,7 +232,7 @@ export function ApprovalBell({
                       </div>
                     </div>
 
-                    <p className="text-sm mb-2 leading-snug">{action.description}</p>
+                    <p className="text-sm mb-2 leading-snug break-words">{action.description}</p>
 
                     {typeof action.payload?.systemOneDecision === 'object' && action.payload.systemOneDecision !== null && (
                       <div
@@ -184,7 +243,7 @@ export function ApprovalBell({
                           color: '#f5a524',
                         }}
                       >
-                        SystemOne: {Math.round(Number((action.payload.systemOneDecision as { noProbability?: number }).noProbability ?? 0) * 100)}% risk — human approval advised
+                        SystemOne: {Math.round(Number((action.payload.systemOneDecision as { noProbability?: number }).noProbability ?? 0) * 100)}% risk — review recommended
                       </div>
                     )}
 
@@ -202,7 +261,7 @@ export function ApprovalBell({
 
                     {isExpanded && (
                       <pre
-                        className="text-[11px] rounded-lg p-2.5 mb-2.5 overflow-x-auto hud-mono"
+                        className="text-[11px] rounded-lg p-2.5 mb-2.5 overflow-x-auto max-h-40 hud-mono"
                         style={{
                           background: 'var(--color-bg-secondary)',
                           color: 'var(--color-text-secondary)',
@@ -212,12 +271,12 @@ export function ApprovalBell({
                       </pre>
                     )}
 
-                    <div className="flex gap-2">
+                    <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
-                        onClick={() => void handleAction(action, 'approve')}
+                        onClick={() => void handleAction(action, 'approve', false)}
                         disabled={isLoading}
-                        className="flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-40"
+                        className="flex-1 min-w-[92px] flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-40"
                         style={{
                           background: 'rgba(22, 163, 74, 0.14)',
                           color: '#3ddc97',
@@ -226,11 +285,27 @@ export function ApprovalBell({
                       >
                         <CheckCircle size={13} /> Approve
                       </button>
+                      {canAllowSession && (
+                        <button
+                          type="button"
+                          onClick={() => void handleAction(action, 'approve', true)}
+                          disabled={isLoading}
+                          title={`Always allow ${action.scopeKey} for this session`}
+                          className="flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-40"
+                          style={{
+                            background: 'rgba(56, 189, 248, 0.14)',
+                            color: '#38bdf8',
+                            border: '1px solid rgba(56, 189, 248, 0.3)',
+                          }}
+                        >
+                          <ShieldCheck size={13} /> Session
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={() => void handleAction(action, 'deny')}
+                        onClick={() => void handleAction(action, 'deny', false)}
                         disabled={isLoading}
-                        className="flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-40"
+                        className="flex-1 min-w-[78px] flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-40"
                         style={{
                           background: 'rgba(220, 38, 38, 0.14)',
                           color: '#ff6b6b',

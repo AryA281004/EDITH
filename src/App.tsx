@@ -10,10 +10,12 @@ import { ChatPage } from './pages/ChatPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { DataSourcesPage } from './pages/DataSourcesPage';
 import { EdithHudPage } from './pages/EdithHudPage';
+import { InstanceAccessPage } from './pages/InstanceAccessPage';
 import { LogsPage } from './pages/LogsPage';
 import { Sentinel3DPage } from './pages/Sentinel3DPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { SlackBotPage } from './pages/SlackBotPage';
+import { SpotifyPage } from './pages/SpotifyPage';
 
 export default function App() {
   const theme = useAppStore((s) => s.settings.theme);
@@ -59,6 +61,8 @@ export default function App() {
           <Route path="/agents" element={<AgentsPage />} />
           <Route path="/data-sources" element={<DataSourcesPage />} />
           <Route path="/apps" element={<AppsPage />} />
+          <Route path="/instance" element={<InstanceAccessPage />} />
+          <Route path="/spotify" element={<SpotifyPage />} />
           <Route path="/slack" element={<SlackBotPage />} />
           <Route path="/logs" element={<LogsPage />} />
           <Route path="/settings" element={<SettingsPage />} />

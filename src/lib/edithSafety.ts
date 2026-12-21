@@ -89,6 +89,9 @@ const SENSITIVE_TOOLS = new Set([
   'dispatch_webhook',
   'security_recon_scan',
   'pilot_execute',
+  'instance_exec',
+  'instance_write_file',
+  'instance_delete_file',
 ]);
 
 /**
@@ -99,6 +102,35 @@ export function evaluateToolRisk(
   toolName: string,
   args: Record<string, unknown> = {},
 ): ApprovalDecision {
+  if (toolName === 'instance_exec') {
+    const cmdText = String(
+      args.command ||
+        [args.program, ...(Array.isArray(args.args) ? args.args : [])].filter(Boolean).join(' ') ||
+        'command',
+    );
+    return {
+      requiresApproval: true,
+      tier: 'high',
+      description: `Run command in instance: ${cmdText}`,
+    };
+  }
+  if (toolName === 'instance_write_file') {
+    const p = String(args.path || 'file');
+    const len = String(args.content || '').length;
+    return {
+      requiresApproval: true,
+      tier: 'high',
+      description: `Write file "${p}" (${len} chars)`,
+    };
+  }
+  if (toolName === 'instance_delete_file') {
+    const p = String(args.path || 'file');
+    return {
+      requiresApproval: true,
+      tier: 'critical',
+      description: `Delete file from instance: "${p}"`,
+    };
+  }
   if (toolName === 'send_email') {
     const to = String(args.to || 'recipient');
     const subject = String(args.subject || 'No subject');

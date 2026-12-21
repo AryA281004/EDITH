@@ -13,6 +13,13 @@ import { resolveOrbState, OrbParams, splitStatusFrames, FRAME_MARK } from './orb
 import { extractVoiceSignature, compareVoiceSignatures } from './voicePrint';
 import { createThinkTagStripper, selectProviderAndModel, parseSystemOneDecision } from './providers';
 import { BUILTIN_APPS, isSafePublicUrl, shouldEnableActionTools, stripHtmlToText } from './appsCatalog';
+import {
+  DEFAULT_INSTANCE_POLICY,
+  evaluateInstancePermission,
+  isSensitiveSecretPath,
+  resolveConfinedPath,
+  tokenizeSafeCommand,
+} from './instanceGuard';
 import { extractSpeakableChunk, tryInstantVoiceReflex } from './fastReflex';
 import { computeVocalFrameMetrics, extractAudioBands, HandyVadStateMachine, shouldForwardLiveAudio } from './handyVad';
 import { base64ToBytes, decodePcm16BytesToFloat32, encodeFloat32ToPcm16Base64 } from './liveVoiceClient';
@@ -540,4 +547,65 @@ test('handyVad: separates vocal-band speech from sub-bass rumble and drives star
   assert.ok(bands.low > 0.7 && bands.mid > 0.5 && bands.energy > 0.45);
 });
 
+test('instanceGuard: confines workspace paths, protects secrets, blocks shell injection, and enforces permission modes', () => {
+  const root = '/app/applet';
+  assert.equal(resolveConfinedPath(root, 'src/App.tsx').ok, true);
+  assert.equal(resolveConfinedPath(root, '.').ok, true);
+  assert.equal(resolveConfinedPath(root, '../etc/passwd').ok, false);
+  assert.equal(resolveConfinedPath(root, '/app/applet2/evil.ts').ok, false);
+  assert.equal(resolveConfinedPath(root, '/etc/shadow').ok, false);
+  assert.equal(resolveConfinedPath(root, 'src\0App.tsx').ok, false);
 
+  assert.equal(isSensitiveSecretPath('.env'), true);
+  assert.equal(isSensitiveSecretPath('.env.local'), true);
+  assert.equal(isSensitiveSecretPath('.env.example'), false);
+  assert.equal(isSensitiveSecretPath('.edith-env.json'), true);
+  assert.equal(isSensitiveSecretPath('.edith-data/state.json'), true);
+  assert.equal(isSensitiveSecretPath('certs/server.key'), true);
+  assert.equal(isSensitiveSecretPath('src/server/tools.ts'), false);
+
+  const okCmd = tokenizeSafeCommand('git status --short');
+  assert.equal(okCmd.ok, true);
+  if (okCmd.ok) {
+    assert.equal(okCmd.program, 'git');
+    assert.deepEqual(okCmd.args, ['status', '--short']);
+  }
+  const quoted = tokenizeSafeCommand('grep -n "hello world" src/App.tsx');
+  assert.equal(quoted.ok, true);
+  if (quoted.ok) {
+    assert.deepEqual(quoted.args, ['-n', 'hello world', 'src/App.tsx']);
+  }
+  assert.equal(tokenizeSafeCommand('ls; rm -rf /').ok, false);
+  assert.equal(tokenizeSafeCommand('cat file | wc -l').ok, false);
+  assert.equal(tokenizeSafeCommand('echo $(whoami)').ok, false);
+  assert.equal(tokenizeSafeCommand('bash -c id').ok, false);
+  assert.equal(tokenizeSafeCommand('').ok, false);
+
+  // ask_writes (default): reads immediate, writes/exec ask, delete always critical approval
+  assert.equal(evaluateInstancePermission('instance_read_file', { path: 'README.md' }, DEFAULT_INSTANCE_POLICY).requiresApproval, false);
+  assert.equal(evaluateInstancePermission('instance_write_file', { path: 'note.txt', content: 'hi' }, DEFAULT_INSTANCE_POLICY).requiresApproval, true);
+  assert.equal(evaluateInstancePermission('instance_exec', { command: 'git status' }, DEFAULT_INSTANCE_POLICY).requiresApproval, true);
+  assert.equal(evaluateInstancePermission('instance_delete_file', { path: 'tmp.txt' }, DEFAULT_INSTANCE_POLICY).requiresApproval, true);
+
+  // ask_all: even reads wait for approval
+  assert.equal(
+    evaluateInstancePermission('instance_read_file', { path: 'README.md' }, { ...DEFAULT_INSTANCE_POLICY, mode: 'ask_all' }).requiresApproval,
+    true,
+  );
+
+  // session grants unlock matching scope except delete
+  const grantedPolicy = { ...DEFAULT_INSTANCE_POLICY, sessionGrants: ['instance_exec:git', 'instance_delete_file'] };
+  assert.equal(evaluateInstancePermission('instance_exec', { command: 'git status' }, grantedPolicy).requiresApproval, false);
+  assert.equal(evaluateInstancePermission('instance_exec', { command: 'npm test' }, grantedPolicy).requiresApproval, true);
+  assert.equal(evaluateInstancePermission('instance_delete_file', { path: 'tmp.txt' }, grantedPolicy).requiresApproval, true);
+
+  // disabled capability blocks outright
+  assert.equal(
+    evaluateInstancePermission('instance_exec', { command: 'node -v' }, { ...DEFAULT_INSTANCE_POLICY, allowShellExec: false }).blocked,
+    true,
+  );
+
+  // shouldEnableActionTools recognizes skydive instance commands
+  assert.equal(shouldEnableActionTools('List files in my instance workspace', BUILTIN_APPS), true);
+  assert.equal(shouldEnableActionTools('Run git status with my permission', BUILTIN_APPS), true);
+});

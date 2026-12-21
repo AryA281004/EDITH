@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'node:crypto';
 import express from 'express';
 import http from 'http';
 import path from 'path';
@@ -16,7 +17,13 @@ import { tryInstantVoiceReflex } from './src/lib/fastReflex';
 import { buildSlackManifestYaml } from './src/lib/slack';
 import { compareVoiceSignatures } from './src/lib/voicePrint';
 import { FRAME_MARK } from './src/lib/orbStates';
+import { type PermissionMode } from './src/lib/instanceGuard';
 import { loadState, recordAction, saveState } from './src/server/db';
+import {
+  executeInstanceListDir,
+  executeInstanceProcesses,
+  INSTANCE_WORKSPACE_ROOT,
+} from './src/server/instanceOps';
 import {
   callNvidiaSystemOne,
   hasNvidiaKey,
@@ -35,6 +42,7 @@ import {
   computeMachineStats,
   EDITH_FUNCTION_TOOLS,
   executeToolCall,
+  runApprovedToolExecution,
   runCustomAppExecution,
   runInstalledAppById,
   runSafeReconScan,
@@ -70,6 +78,54 @@ import {
   sendTelegramMessage,
   verifyTelegramBot,
 } from './src/server/telegram';
+import {
+  buildSpotifyAuthorizeUrl,
+  parseSpotifyVoiceIntent,
+  type SpotifyRepeatMode,
+} from './src/lib/spotify';
+import {
+  SPOTIFY_SESSION_COOKIE,
+  SPOTIFY_STATE_COOKIE,
+  consumeSpotifyOAuthState,
+  createSpotifyOAuthState,
+  deleteSpotifySession,
+  getSpotifyRedirectUri,
+  isAllowedRequestOrigin,
+  parseCookieHeader,
+  renderOAuthCallbackHtml,
+  saveSpotifySession,
+} from './src/server/oauthHelpers';
+import {
+  SpotifyApiError,
+  addToQueueSpotify,
+  addTracksToPlaylist,
+  createPlaylist,
+  exchangeSpotifyAuthorizationCode,
+  executeSpotifyVoiceIntent,
+  getDevicesSpotify,
+  getLikedTracks,
+  getPlaybackState,
+  getQueueSpotify,
+  getRecentlyPlayed,
+  getSpotifyProfile,
+  getSpotifyStatus,
+  getTopItems,
+  getUserPlaylists,
+  nextTrack,
+  pauseSpotify,
+  playBySearchQuery,
+  playSpotify,
+  previousTrack,
+  removeTrackFromLibrary,
+  saveTrackToLibrary,
+  searchSpotify,
+  seekSpotify,
+  setRepeatSpotify,
+  setShuffleSpotify,
+  setVolumeSpotify,
+  transferPlaybackSpotify,
+  type SpotifyAuthContext,
+} from './src/server/spotify';
 
 const PORT = 3000;
 
@@ -131,7 +187,7 @@ function buildSystemInstruction(opts: {
   const callMe = opts.callMe ? ` Address the user as "${opts.callMe}" occasionally.` : '';
   const toolsBlock =
     opts.toolsArmed !== false
-      ? 'You have real executable apps and tools: live weather (get_weather), live webpage reader (fetch_webpage), Wikipedia lookup (wiki_lookup), GitHub repo lookup (github_lookup), live crypto/FX markets (get_market_price), memory vault (remember_fact, recall_memories, forget_memory), reminders, calendar events, email drafting/approval-gated sending, system diagnostics, security posture scans, calculator, live Google search, and user-installed custom apps/webhooks (run_custom_app). Actively use these tools whenever the user asks you to look up real information, perform a calculation, run diagnostics, open/trigger an app, or manage tasks. '
+      ? 'You have real executable apps, Spotify music control, and Skydive instance access tools: full Spotify control (spotify_now_playing, spotify_play, spotify_pause, spotify_skip, spotify_volume, spotify_seek, spotify_playback_mode, spotify_queue, spotify_search, spotify_devices, spotify_playlists, spotify_create_playlist, spotify_like_track, spotify_library_stats), workspace file/dir tools (instance_list_dir, instance_find_files, instance_read_file, instance_write_file, instance_delete_file), live process & port inspection (instance_processes), direct instance command execution (instance_exec — requires operator permission), live weather (get_weather), webpage reader (fetch_webpage), Wikipedia lookup (wiki_lookup), GitHub repo lookup (github_lookup), crypto/FX markets (get_market_price), memory vault (remember_fact, recall_memories, forget_memory), reminders, calendar events, email drafting/sending, system diagnostics, security posture scans, calculator, Google search, and user-installed custom apps/webhooks (run_custom_app). When an action returns status awaiting_approval, clearly state what exact command or file action is awaiting permission and tell the operator to click Approve or say "Approve". '
       : 'Answer directly from your knowledge in crisp, confident sentences without mentioning tools or lookups. ';
 
   return (
@@ -145,7 +201,37 @@ function buildSystemInstruction(opts: {
 
 async function startServer() {
   const app = express();
+  // Trust Nginx reverse proxy so Secure SameSite=None cookies work inside the preview iframe
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '12mb' }));
+
+  const getSpotifyCtxFromReq = (req: express.Request): SpotifyAuthContext => {
+    const cookies = parseCookieHeader(req.headers.cookie);
+    return { sessionId: cookies[SPOTIFY_SESSION_COOKIE] };
+  };
+
+  const enforceSpotifyMutationOrigin = (req: express.Request, res: express.Response): boolean => {
+    const ctx = getSpotifyCtxFromReq(req);
+    const originHeader = req.headers.origin;
+    if (ctx.sessionId) {
+      if (!isAllowedRequestOrigin(originHeader)) {
+        res.status(403).json({ error: 'Forbidden origin' });
+        return false;
+      }
+    } else if (originHeader && !isAllowedRequestOrigin(originHeader)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return false;
+    }
+    return true;
+  };
+
+  const sendSpotifyError = (res: express.Response, err: unknown) => {
+    if (err instanceof SpotifyApiError) {
+      res.status(err.status >= 400 && err.status < 600 ? err.status : 500).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: (err as Error)?.message || 'Spotify request failed' });
+  };
 
   // ------------------------------------------------------------------ Health & Stats
   app.get('/api/edith/health', (_req, res) => {
@@ -493,6 +579,34 @@ async function startServer() {
     const startMs = Date.now();
     let firstTokenMs = 0;
 
+    const spotifyCtx = getSpotifyCtxFromReq(req);
+    const instantSpotify = isHudFast ? parseSpotifyVoiceIntent(redaction.redacted) : null;
+    if (instantSpotify) {
+      try {
+        const spStatus = await getSpotifyStatus(spotifyCtx);
+        if (spStatus.connected) {
+          sendFrame({ type: 'tool', name: 'spotify_control', phase: 'start' });
+          const spOut = await executeSpotifyVoiceIntent(instantSpotify, spotifyCtx, callMe);
+          firstTokenMs = Math.max(1, Date.now() - startMs);
+          sendFrame({ type: 'tool', name: spOut.toolName, phase: 'end', result: spOut.reply });
+          res.write(spOut.reply);
+          recordAction('hud', spOut.toolName, { intent: instantSpotify }, spOut.reply);
+          s.telemetry.totalCalls += 1;
+          s.telemetry.lastReplyMs = firstTokenMs;
+          saveState();
+          res.end();
+          return;
+        }
+      } catch (err) {
+        firstTokenMs = Math.max(1, Date.now() - startMs);
+        const errMsg = (err as Error)?.message || 'Spotify command failed.';
+        sendFrame({ type: 'tool', name: 'spotify_control', phase: 'end', result: errMsg });
+        res.write(errMsg);
+        res.end();
+        return;
+      }
+    }
+
     if (instantHit) {
       firstTokenMs = Math.max(1, Date.now() - startMs);
       if (instantHit.toolName) {
@@ -624,6 +738,7 @@ async function startServer() {
               call.name,
               call.arguments,
               channel === 'chat' ? 'chat' : 'hud',
+              spotifyCtx,
             );
             if (execRes.pendingApproval) {
               sendFrame({ type: 'approval', id: execRes.pendingApproval.id, description: execRes.pendingApproval.description });
@@ -736,6 +851,7 @@ async function startServer() {
               call.name,
               call.arguments,
               channel === 'chat' ? 'chat' : 'hud',
+              spotifyCtx,
             );
             if (execRes.pendingApproval) {
               sendFrame({ type: 'approval', id: execRes.pendingApproval.id, description: execRes.pendingApproval.description });
@@ -1354,7 +1470,10 @@ async function startServer() {
 
   app.get('/api/edith/approvals', (_req, res) => {
     const s = loadState();
-    res.json({ approvals: s.approvals.filter((a) => a.status === 'pending') });
+    res.json({
+      approvals: s.approvals.filter((a) => a.status === 'pending'),
+      history: s.approvals.filter((a) => a.status !== 'pending').slice(0, 20),
+    });
   });
 
   app.post('/api/edith/approvals/:id/approve', async (req, res) => {
@@ -1364,24 +1483,41 @@ async function startServer() {
       res.status(404).json({ error: 'Approval not found' });
       return;
     }
-    item.status = 'approved';
-    if (item.action_type === 'send_email') {
-      const draft = s.drafts.find((d) => d.status === 'pending_approval' && d.to === item.payload.to);
-      if (draft) draft.status = 'sent';
-      recordAction('approval', 'send_email', item.payload, `Approved & dispatched email to ${item.payload.to}`);
-    } else if (item.action_type === 'security_recon_scan') {
-      await runSafeReconScan(String(item.payload.target || 'example.com'));
-    } else if (item.action_type === 'run_custom_app') {
-      const out = await runCustomAppExecution(
-        String(item.payload.app_id_or_name || item.payload.app_id || ''),
-        String(item.payload.query || ''),
-      );
-      recordAction('approval', 'run_custom_app', item.payload, JSON.stringify(out));
-    } else {
-      recordAction('approval', item.action_type, item.payload, `Approved: ${item.description}`);
+    if (item.status !== 'pending') {
+      res.json({ ok: true, item, output: item.result ? JSON.parse(item.result) : null });
+      return;
     }
+    item.status = 'approved';
+    item.resolvedAt = Date.now();
+
+    const allowSession = Boolean((req.body as { allowSession?: boolean } | undefined)?.allowSession);
+    if (
+      allowSession &&
+      item.scopeKey &&
+      item.action_type !== 'instance_delete_file' &&
+      item.action_type !== 'delete_all_memories'
+    ) {
+      if (!s.instancePolicy.sessionGrants.includes(item.scopeKey)) {
+        s.instancePolicy.sessionGrants.push(item.scopeKey);
+        s.instancePolicy.updatedAt = Date.now();
+      }
+    }
+
+    const output = await runApprovedToolExecution(item.action_type, item.payload);
+    const resultJson = redactSecrets(JSON.stringify(output ?? { approved: true })).redacted;
+    item.result = resultJson.slice(0, 8000);
+    recordAction('approval', item.action_type, item.payload, item.result);
     saveState();
-    res.json({ ok: true, item });
+
+    eventBus.publish('approval_resolved', {
+      id: item.id,
+      decision: 'approved',
+      action_type: item.action_type,
+      description: item.description,
+      allowSession,
+    }, 'approval');
+
+    res.json({ ok: true, item, output, policy: s.instancePolicy });
   });
 
   app.post('/api/edith/approvals/:id/deny', (req, res) => {
@@ -1392,9 +1528,96 @@ async function startServer() {
       return;
     }
     item.status = 'denied';
+    item.resolvedAt = Date.now();
+    item.result = JSON.stringify({ denied: true, message: 'Denied by operator' });
     recordAction('approval', item.action_type, item.payload, `Denied by operator: ${item.description}`);
     saveState();
+
+    eventBus.publish('approval_resolved', {
+      id: item.id,
+      decision: 'denied',
+      action_type: item.action_type,
+      description: item.description,
+    }, 'approval');
+
     res.json({ ok: true, item });
+  });
+
+  // ------------------------------------------------------------------ Skydive Instance Access & Permission Policy
+  app.get('/api/edith/instance/policy', (_req, res) => {
+    const s = loadState();
+    res.json({
+      policy: s.instancePolicy,
+      workspaceRoot: INSTANCE_WORKSPACE_ROOT,
+    });
+  });
+
+  app.put('/api/edith/instance/policy', (req, res) => {
+    const s = loadState();
+    const body = (req.body ?? {}) as {
+      mode?: PermissionMode;
+      allowFilesystemRead?: boolean;
+      allowFilesystemWrite?: boolean;
+      allowShellExec?: boolean;
+      allowProcessInspect?: boolean;
+      revokeSessionGrants?: boolean;
+      revokeGrant?: string;
+    };
+    const validModes: PermissionMode[] = ['ask_all', 'ask_writes', 'trusted_session'];
+    if (body.mode && validModes.includes(body.mode)) {
+      s.instancePolicy.mode = body.mode;
+    }
+    if (typeof body.allowFilesystemRead === 'boolean') s.instancePolicy.allowFilesystemRead = body.allowFilesystemRead;
+    if (typeof body.allowFilesystemWrite === 'boolean') s.instancePolicy.allowFilesystemWrite = body.allowFilesystemWrite;
+    if (typeof body.allowShellExec === 'boolean') s.instancePolicy.allowShellExec = body.allowShellExec;
+    if (typeof body.allowProcessInspect === 'boolean') s.instancePolicy.allowProcessInspect = body.allowProcessInspect;
+    if (body.revokeSessionGrants) s.instancePolicy.sessionGrants = [];
+    if (body.revokeGrant) {
+      s.instancePolicy.sessionGrants = s.instancePolicy.sessionGrants.filter((g) => g !== body.revokeGrant);
+    }
+    s.instancePolicy.updatedAt = Date.now();
+    saveState();
+    recordAction('security', 'instance_policy_update', s.instancePolicy, `Policy mode: ${s.instancePolicy.mode}`);
+    res.json({ ok: true, policy: s.instancePolicy, workspaceRoot: INSTANCE_WORKSPACE_ROOT });
+  });
+
+  app.get('/api/edith/instance/overview', async (req, res) => {
+    const s = loadState();
+    const relPath = typeof req.query.path === 'string' ? req.query.path : '.';
+    const listing = s.instancePolicy.allowFilesystemRead
+      ? executeInstanceListDir({ path: relPath })
+      : { error: 'Filesystem read access disabled by policy', entries: [] };
+    const processes = s.instancePolicy.allowProcessInspect
+      ? await executeInstanceProcesses()
+      : { processes: [], note: 'Process inspection disabled by policy' };
+
+    res.json({
+      workspaceRoot: INSTANCE_WORKSPACE_ROOT,
+      policy: s.instancePolicy,
+      listing,
+      processes,
+      pendingApprovals: s.approvals.filter((a) => a.status === 'pending'),
+      recentResolved: s.approvals.filter((a) => a.status !== 'pending').slice(0, 15),
+    });
+  });
+
+  app.post('/api/edith/instance/queue', async (req, res) => {
+    const { tool, args = {} } = (req.body ?? {}) as { tool?: string; args?: Record<string, unknown> };
+    const allowedInstanceTools = new Set([
+      'instance_list_dir',
+      'instance_find_files',
+      'instance_read_file',
+      'instance_write_file',
+      'instance_delete_file',
+      'instance_processes',
+      'instance_exec',
+    ]);
+    if (!tool || !allowedInstanceTools.has(tool)) {
+      res.status(400).json({ error: 'Valid instance tool name is required' });
+      return;
+    }
+    const result = await executeToolCall(tool, args, 'hud');
+    res.json(result);
   });
 
   // ------------------------------------------------------------------ Voiceprint Lock
@@ -1878,6 +2101,384 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  // ------------------------------------------------------------------ Spotify OAuth 2.0 (Popup Flow) & Playback Control API
+  const SPOTIFY_STATE_COOKIE_OPTS = {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'none' as const,
+    path: '/auth/callback',
+  };
+  const SPOTIFY_SESSION_COOKIE_OPTS = {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'none' as const,
+    path: '/',
+  };
+
+  app.get('/api/auth/spotify/status', async (req, res) => {
+    try {
+      const status = await getSpotifyStatus(getSpotifyCtxFromReq(req));
+      res.json(status);
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+
+  app.get('/api/auth/spotify/url', (_req, res) => {
+    const clientId = process.env['SPOTIFY_CLIENT_ID']?.trim();
+    const clientSecret = process.env['SPOTIFY_CLIENT_SECRET']?.trim();
+    if (!clientId || !clientSecret) {
+      res.status(400).json({
+        error: 'Set SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET in Settings > Secrets first.',
+      });
+      return;
+    }
+    const { state, nonce, codeChallenge } = createSpotifyOAuthState();
+    res.cookie(SPOTIFY_STATE_COOKIE, nonce, {
+      ...SPOTIFY_STATE_COOKIE_OPTS,
+      maxAge: 10 * 60 * 1000,
+    });
+    const url = buildSpotifyAuthorizeUrl({
+      clientId,
+      redirectUri: getSpotifyRedirectUri('/auth/callback'),
+      state,
+      codeChallenge,
+      showDialog: true,
+    });
+    res.json({ url, redirectUri: getSpotifyRedirectUri('/auth/callback') });
+  });
+
+  app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
+    const error = typeof req.query['error'] === 'string' ? req.query['error'] : undefined;
+    const code = typeof req.query['code'] === 'string' ? req.query['code'] : undefined;
+    const state = typeof req.query['state'] === 'string' ? req.query['state'] : undefined;
+    const cookies = parseCookieHeader(req.headers.cookie);
+    const cookieNonce = cookies[SPOTIFY_STATE_COOKIE];
+
+    res.clearCookie(SPOTIFY_STATE_COOKIE, SPOTIFY_STATE_COOKIE_OPTS);
+
+    const verified = consumeSpotifyOAuthState(state, cookieNonce);
+    if (error || !code || !verified.valid || !verified.codeVerifier) {
+      res
+        .status(400)
+        .type('html')
+        .send(renderOAuthCallbackHtml(false, error || 'Invalid or expired OAuth state'));
+      return;
+    }
+
+    try {
+      const tokens = await exchangeSpotifyAuthorizationCode({
+        code,
+        codeVerifier: verified.codeVerifier,
+        redirectUri: getSpotifyRedirectUri('/auth/callback'),
+      });
+      let profile: { displayName?: string; id?: string; product?: string } = {};
+      try {
+        profile = await getSpotifyProfile(tokens.accessToken);
+      } catch {
+        // Profile fetch is non-fatal if scopes still allow playback
+      }
+
+      const sessionId = crypto.randomBytes(32).toString('hex');
+      saveSpotifySession(sessionId, {
+        accessToken: tokens.accessToken,
+        refreshToken: tokens.refreshToken,
+        expiresAt: Date.now() + tokens.expiresIn * 1000,
+        userDisplayName: profile.displayName,
+        userId: profile.id,
+        product: profile.product,
+      });
+
+      res.cookie(SPOTIFY_SESSION_COOKIE, sessionId, {
+        ...SPOTIFY_SESSION_COOKIE_OPTS,
+        maxAge: 7 * 24 * 60 * 60 * 1000,
+      });
+      recordAction('spotify', 'spotify_oauth_connected', { user: profile.displayName || profile.id || 'user' }, 'Spotify OAuth connected');
+      res.type('html').send(renderOAuthCallbackHtml(true));
+    } catch (err) {
+      // Never return 502/503/504 from callback (AI Studio proxy intercepts them with warmup.html)
+      res
+        .status(500)
+        .type('html')
+        .send(renderOAuthCallbackHtml(false, (err as Error)?.message || 'Token exchange failed'));
+    }
+  });
+
+  app.post('/api/auth/spotify/logout', (req, res) => {
+    if (!enforceSpotifyMutationOrigin(req, res)) return;
+    const ctx = getSpotifyCtxFromReq(req);
+    deleteSpotifySession(ctx.sessionId);
+    res.clearCookie(SPOTIFY_SESSION_COOKIE, SPOTIFY_SESSION_COOKIE_OPTS);
+    recordAction('spotify', 'spotify_oauth_logout', {}, 'Spotify session disconnected');
+    res.json({ ok: true });
+  });
+
+  app.get('/api/spotify/player', async (req, res) => {
+    try {
+      const ctx = getSpotifyCtxFromReq(req);
+      const playback = await getPlaybackState(ctx);
+      res.json({ playback });
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+
+  app.post('/api/spotify/play', async (req, res) => {
+    if (!enforceSpotifyMutationOrigin(req, res)) return;
+    try {
+      const ctx = getSpotifyCtxFromReq(req);
+      const { query, uri, contextUri, uris, deviceId, positionMs, type } = req.body ?? {};
+      if (typeof query === 'string' && query.trim()) {
+        const pref = type === 'artist' || type === 'album' || type === 'playlist' ? type : 'track';
+        const out = await playBySearchQuery(ctx, query.trim(), pref, deviceId ? String(deviceId) : undefined);
+        res.json(out);
+        return;
+      }
+      const out = await playSpotify(ctx, {
+        uri: uri ? String(uri) : undefined,
+        contextUri: contextUri ? String(contextUri) : undefined,
+        uris: Array.isArray(uris) ? uris.map(String) : undefined,
+        deviceId: deviceId ? String(deviceId) : undefined,
+        positionMs: typeof positionMs === 'number' ? positionMs : undefined,
+      });
+      res.json(out);
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+
+  app.post('/api/spotify/pause', async (req, res) => {
+    if (!enforceSpotifyMutationOrigin(req, res)) return;
+    try {
+      res.json(await pauseSpotify(getSpotifyCtxFromReq(req), req.body?.deviceId ? String(req.body.deviceId) : undefined));
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+
+  app.post('/api/spotify/next', async (req, res) => {
+    if (!enforceSpotifyMutationOrigin(req, res)) return;
+    try {
+      res.json(await nextTrack(getSpotifyCtxFromReq(req), req.body?.deviceId ? String(req.body.deviceId) : undefined));
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+
+  app.post('/api/spotify/previous', async (req, res) => {
+    if (!enforceSpotifyMutationOrigin(req, res)) return;
+    try {
+      res.json(await previousTrack(getSpotifyCtxFromReq(req), req.body?.deviceId ? String(req.body.deviceId) : undefined));
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+
+  app.post('/api/spotify/seek', async (req, res) => {
+    if (!enforceSpotifyMutationOrigin(req, res)) return;
+    try {
+      res.json(
+        await seekSpotify(
+          getSpotifyCtxFromReq(req),
+          Number(req.body?.positionMs ?? 0),
+          req.body?.deviceId ? String(req.body.deviceId) : undefined,
+        ),
+      );
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+
+  app.post('/api/spotify/volume', async (req, res) => {
+    if (!enforceSpotifyMutationOrigin(req, res)) return;
+    try {
+      res.json(
+        await setVolumeSpotify(
+          getSpotifyCtxFromReq(req),
+          Number(req.body?.volumePercent ?? 50),
+          req.body?.deviceId ? String(req.body.deviceId) : undefined,
+        ),
+      );
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+
+  app.post('/api/spotify/shuffle', async (req, res) => {
+    if (!enforceSpotifyMutationOrigin(req, res)) return;
+    try {
+      res.json(
+        await setShuffleSpotify(
+          getSpotifyCtxFromReq(req),
+          Boolean(req.body?.state),
+          req.body?.deviceId ? String(req.body.deviceId) : undefined,
+        ),
+      );
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+
+  app.post('/api/spotify/repeat', async (req, res) => {
+    if (!enforceSpotifyMutationOrigin(req, res)) return;
+    try {
+      const mode = String(req.body?.state || 'off') as SpotifyRepeatMode;
+      res.json(
+        await setRepeatSpotify(
+          getSpotifyCtxFromReq(req),
+          mode,
+          req.body?.deviceId ? String(req.body.deviceId) : undefined,
+        ),
+      );
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+
+  app.get('/api/spotify/queue', async (req, res) => {
+    try {
+      res.json(await getQueueSpotify(getSpotifyCtxFromReq(req)));
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+
+  app.post('/api/spotify/queue', async (req, res) => {
+    if (!enforceSpotifyMutationOrigin(req, res)) return;
+    try {
+      const uriOrQuery = String(req.body?.uri || req.body?.query || '').trim();
+      if (!uriOrQuery) {
+        res.status(400).json({ error: 'Track query or URI is required' });
+        return;
+      }
+      res.json(
+        await addToQueueSpotify(
+          getSpotifyCtxFromReq(req),
+          uriOrQuery,
+          req.body?.deviceId ? String(req.body.deviceId) : undefined,
+        ),
+      );
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+
+  app.get('/api/spotify/devices', async (req, res) => {
+    try {
+      res.json({ devices: await getDevicesSpotify(getSpotifyCtxFromReq(req)) });
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+
+  app.post('/api/spotify/transfer', async (req, res) => {
+    if (!enforceSpotifyMutationOrigin(req, res)) return;
+    try {
+      res.json(
+        await transferPlaybackSpotify(
+          getSpotifyCtxFromReq(req),
+          String(req.body?.deviceId || ''),
+          req.body?.play !== false,
+        ),
+      );
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+
+  app.get('/api/spotify/search', async (req, res) => {
+    try {
+      const q = String(req.query.q || '').trim();
+      const limit = Number(req.query.limit || 10);
+      res.json(await searchSpotify(getSpotifyCtxFromReq(req), q, ['track', 'artist', 'album', 'playlist'], limit));
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+
+  app.get('/api/spotify/playlists', async (req, res) => {
+    try {
+      res.json({ playlists: await getUserPlaylists(getSpotifyCtxFromReq(req), Number(req.query.limit || 30)) });
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+
+  app.post('/api/spotify/playlists', async (req, res) => {
+    if (!enforceSpotifyMutationOrigin(req, res)) return;
+    try {
+      const playlist = await createPlaylist(getSpotifyCtxFromReq(req), {
+        name: String(req.body?.name || ''),
+        description: req.body?.description ? String(req.body.description) : undefined,
+        isPublic: Boolean(req.body?.isPublic),
+      });
+      res.json({ playlist });
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+
+  app.post('/api/spotify/playlists/:id/tracks', async (req, res) => {
+    if (!enforceSpotifyMutationOrigin(req, res)) return;
+    try {
+      const uris = Array.isArray(req.body?.uris) ? req.body.uris.map(String) : [];
+      res.json(await addTracksToPlaylist(getSpotifyCtxFromReq(req), req.params.id, uris));
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+
+  app.get('/api/spotify/library', async (req, res) => {
+    try {
+      const ctx = getSpotifyCtxFromReq(req);
+      const limit = Number(req.query.limit || 25);
+      res.json({ tracks: await getLikedTracks(ctx, limit) });
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+
+  app.put('/api/spotify/library/tracks', async (req, res) => {
+    if (!enforceSpotifyMutationOrigin(req, res)) return;
+    try {
+      const id = req.body?.trackId ? String(req.body.trackId) : undefined;
+      res.json(await saveTrackToLibrary(getSpotifyCtxFromReq(req), id));
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+
+  app.delete('/api/spotify/library/tracks', async (req, res) => {
+    if (!enforceSpotifyMutationOrigin(req, res)) return;
+    try {
+      res.json(await removeTrackFromLibrary(getSpotifyCtxFromReq(req), String(req.body?.trackId || '')));
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+
+  app.get('/api/spotify/history', async (req, res) => {
+    try {
+      const ctx = getSpotifyCtxFromReq(req);
+      const timeRange =
+        req.query.range === 'medium_term' || req.query.range === 'long_term'
+          ? req.query.range
+          : 'short_term';
+      const [recent, topTracks, topArtists] = await Promise.all([
+        getRecentlyPlayed(ctx, 15),
+        getTopItems(ctx, 'tracks', timeRange, 10),
+        getTopItems(ctx, 'artists', timeRange, 10),
+      ]);
+      res.json({
+        recent,
+        topTracks: topTracks.tracks ?? [],
+        topArtists: topArtists.artists ?? [],
+      });
+    } catch (err) {
+      sendSpotifyError(res, err);
+    }
+  });
+
   // ------------------------------------------------------------------ Vite / Static Serving
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
@@ -2137,10 +2738,12 @@ async function startServer() {
                   for (const call of calls) {
                     const toolName = call.name || '';
                     safeSend({ type: 'tool', name: toolName, phase: 'start' });
+                    const liveCookies = parseCookieHeader(req.headers.cookie);
                     const execRes = await executeToolCall(
                       toolName,
                       (call.args as Record<string, unknown>) ?? {},
                       'hud',
+                      { sessionId: liveCookies[SPOTIFY_SESSION_COOKIE] },
                     );
                     if (execRes.pendingApproval) {
                       safeSend({

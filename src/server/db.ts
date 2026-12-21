@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { BUILTIN_APPS, type InstalledApp } from '../lib/appsCatalog';
 import type { RiskTier } from '../lib/edithSafety';
+import { DEFAULT_INSTANCE_POLICY, type InstancePermissionPolicy } from '../lib/instanceGuard';
 import { VOICE_ENROLL_PHRASES } from '../lib/voicePrint';
 
 export interface MemoryItem {
@@ -53,8 +54,11 @@ export interface ApprovalItem {
   tier: RiskTier;
   description: string;
   payload: Record<string, unknown>;
+  scopeKey?: string;
   created_at: number;
   status: 'pending' | 'approved' | 'denied';
+  result?: string;
+  resolvedAt?: number;
 }
 
 export interface ReconFinding {
@@ -87,6 +91,7 @@ export interface EdithState {
   approvals: ApprovalItem[];
   apps: InstalledApp[];
   slackEvents: SlackEventLog[];
+  instancePolicy: InstancePermissionPolicy;
   telemetry: {
     totalCalls: number;
     lastReplyMs: number;
@@ -171,6 +176,7 @@ function createInitialState(): EdithState {
     approvals: [],
     apps: BUILTIN_APPS.map((a) => ({ ...a })),
     slackEvents: [],
+    instancePolicy: { ...DEFAULT_INSTANCE_POLICY, sessionGrants: [] },
     telemetry: {
       totalCalls: 0,
       lastReplyMs: 0,
@@ -200,8 +206,24 @@ export function loadState(): EdithState {
         drafts: Array.isArray(parsed.drafts) ? parsed.drafts : base.drafts,
         actions: Array.isArray(parsed.actions) ? parsed.actions : base.actions,
         approvals: Array.isArray(parsed.approvals) ? parsed.approvals : base.approvals,
-        apps: Array.isArray(parsed.apps) && parsed.apps.length > 0 ? parsed.apps : base.apps,
+        apps: (() => {
+          if (!Array.isArray(parsed.apps) || parsed.apps.length === 0) return base.apps;
+          const existingIds = new Set(parsed.apps.map((a) => a.id));
+          const missingBuiltins = BUILTIN_APPS.filter((b) => !existingIds.has(b.id)).map((b) => ({ ...b }));
+          return missingBuiltins.length > 0 ? [...parsed.apps, ...missingBuiltins] : parsed.apps;
+        })(),
         slackEvents: Array.isArray(parsed.slackEvents) ? parsed.slackEvents : base.slackEvents,
+        instancePolicy: parsed.instancePolicy
+          ? {
+              mode: parsed.instancePolicy.mode || base.instancePolicy.mode,
+              allowFilesystemRead: parsed.instancePolicy.allowFilesystemRead ?? true,
+              allowFilesystemWrite: parsed.instancePolicy.allowFilesystemWrite ?? true,
+              allowShellExec: parsed.instancePolicy.allowShellExec ?? true,
+              allowProcessInspect: parsed.instancePolicy.allowProcessInspect ?? true,
+              sessionGrants: [],
+              updatedAt: parsed.instancePolicy.updatedAt ?? Date.now(),
+            }
+          : base.instancePolicy,
         telemetry: {
           totalCalls: parsed.telemetry?.totalCalls ?? 0,
           lastReplyMs: parsed.telemetry?.lastReplyMs ?? 0,
