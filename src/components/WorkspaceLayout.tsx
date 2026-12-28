@@ -12,6 +12,7 @@ import {
   LayoutDashboard,
   Menu,
   MessageSquare,
+  Monitor,
   Moon,
   PanelLeft,
   PanelLeftClose,
@@ -25,7 +26,9 @@ import {
   X,
 } from 'lucide-react';
 import { ApprovalBell } from './ApprovalBell';
+import { SpotifyMiniPlayer } from './SpotifyMiniPlayer';
 import { SystemPulse } from './SystemPulse';
+import { shouldShowSpotifyMiniBar } from '../lib/spotify';
 import { useAppStore } from '../lib/store';
 
 const NAV_ITEMS = [
@@ -37,6 +40,7 @@ const NAV_ITEMS = [
   { to: '/data-sources', label: 'Data Sources', icon: Database },
   { to: '/apps', label: 'Apps', icon: Blocks },
   { to: '/instance', label: 'Instance Access', icon: Shield },
+  { to: '/computer', label: 'Computer Use', icon: Monitor },
   { to: '/spotify', label: 'Spotify', icon: Disc3 },
   { to: '/slack', label: 'Slack & Telegram', icon: Hash },
   { to: '/logs', label: 'Logs', icon: ScrollText },
@@ -351,6 +355,8 @@ export function WorkspaceLayout() {
         <main className="flex-1 min-h-0 overflow-y-auto">
           <Outlet />
         </main>
+
+        {shouldShowSpotifyMiniBar(location.pathname) && <SpotifyMiniPlayer variant="bar" />}
       </div>
     </div>
   );

@@ -8,6 +8,7 @@ import {
   LayoutGrid,
   Mic,
   MicOff,
+  Monitor,
   Send,
   Settings2,
   Shield,
@@ -1836,6 +1837,16 @@ export function EdithHudPage() {
           <button
             type="button"
             className="jv-icon"
+            onClick={() => navigate('/computer')}
+            aria-label="Computer Use"
+            title="Autonomous Computer Use (Dry-Run / Background / Drive / Guide)"
+          >
+            <Monitor size={18} />
+          </button>
+
+          <button
+            type="button"
+            className="jv-icon"
             onClick={() => navigate('/spotify')}
             aria-label="Spotify Control Center"
             title="Spotify Music Control & Playlists"
@@ -2020,8 +2031,10 @@ export function EdithHudPage() {
           localCtx={localCtx}
           foldedSys={!!folded.sys}
           foldedNow={!!folded.now}
+          foldedSpotify={!!folded.spotify}
           onFoldSys={() => fold('sys')}
           onFoldNow={() => fold('now')}
+          onFoldSpotify={() => fold('spotify')}
           onOpenInfo={() => {
             setLeftTab('info');
             if (folded.log) fold('log');

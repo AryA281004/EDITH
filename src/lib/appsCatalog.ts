@@ -229,6 +229,13 @@ function isPrivateOrLocalHostname(hostname: string): boolean {
 export function isSafePublicUrl(rawUrl: string): { valid: boolean; normalized?: string; reason?: string } {
   const trimmed = String(rawUrl || '').trim();
   if (!trimmed) return { valid: false, reason: 'URL is empty' };
+  const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(trimmed);
+  if (schemeMatch) {
+    const scheme = schemeMatch[1].toLowerCase();
+    if (scheme !== 'http' && scheme !== 'https') {
+      return { valid: false, reason: 'Only http and https URLs are permitted' };
+    }
+  }
   let parsed: URL;
   try {
     parsed = new URL(trimmed.startsWith('http://') || trimmed.startsWith('https://') ? trimmed : `https://${trimmed}`);
@@ -271,7 +278,7 @@ export function stripHtmlToText(html: string, maxChars = 4000): string {
 export function shouldEnableActionTools(message: string, apps: InstalledApp[] = []): boolean {
   const text = message.toLowerCase();
   if (
-    /\b(remember|recall|forget|memory|memories|remind|reminder|alarm|timer|email|mail|draft|send|calendar|schedule|event|meeting|system|cpu|ram|health|status|uptime|self[- ]?test|diagnostics|recon|scan|security|calculate|math|percent|weather|forecast|temperature|rain|wind|github|repo|stars|bitcoin|btc|eth|ethereum|crypto|price|stock|usd|eur|inr|wiki|wikipedia|read|summarize|fetch|url|http|https|open|launch|youtube|play|run|trigger|webhook|app|apps|knowledge|source|sources|document|docs|indexed|search notes|agent|workflow|file|files|folder|directory|dir|ls|cat|pwd|git|npm|node|tsx|script|command|shell|terminal|bash|exec|execute|process|processes|ports|ps|instance|workspace|skydive|create|write|edit|patch|modify|delete|remove|list|find|grep|inspect|spotify|song|songs|music|track|tracks|playlist|playlists|album|albums|artist|artists|skip|next|previous|prev|pause|resume|volume|shuffle|repeat|queue|like|liked|recent|playing|mute|unmute|louder|quieter|speaker|device|devices)\b/i.test(
+    /\b(remember|recall|forget|memory|memories|remind|reminder|alarm|timer|email|mail|draft|send|calendar|schedule|event|meeting|system|cpu|ram|health|status|uptime|self[- ]?test|diagnostics|recon|scan|security|calculate|math|percent|weather|forecast|temperature|rain|wind|github|repo|stars|bitcoin|btc|eth|ethereum|crypto|price|stock|usd|eur|inr|wiki|wikipedia|read|summarize|fetch|url|http|https|open|launch|youtube|play|run|trigger|webhook|app|apps|knowledge|source|sources|document|docs|indexed|search notes|agent|workflow|file|files|folder|directory|dir|ls|cat|pwd|git|npm|node|tsx|script|command|shell|terminal|bash|exec|execute|process|processes|ports|ps|instance|workspace|skydive|create|write|edit|patch|modify|delete|remove|list|find|grep|inspect|spotify|song|songs|music|track|tracks|playlist|playlists|album|albums|artist|artists|skip|next|previous|prev|pause|resume|volume|shuffle|repeat|queue|like|liked|recent|playing|mute|unmute|louder|quieter|speaker|device|devices|screen|screenshot|browser|webpage|website|navigate|click|scroll|fill|form|download|aws|ec2|computer|tab|tabs|notepad|dry[- ]?run|guide|desktop|freefall)\b/i.test(
       text,
     )
   ) {

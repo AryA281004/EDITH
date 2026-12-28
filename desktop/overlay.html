@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>E.D.I.T.H. Desktop Overlay</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100vw;
+        height: 100vh;
+        overflow: hidden;
+        background: transparent;
+        pointer-events: none;
+        user-select: none;
+        font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      }
+
+      #banner {
+        position: fixed;
+        top: 14px;
+        left: 50%;
+        transform: translateX(-50%);
+        padding: 6px 14px;
+        border-radius: 999px;
+        background: rgba(10, 14, 23, 0.88);
+        border: 1px solid rgba(56, 189, 248, 0.55);
+        color: #e2e8f0;
+        font-size: 12px;
+        font-weight: 600;
+        letter-spacing: 0.04em;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+        display: none;
+        align-items: center;
+        gap: 8px;
+        max-width: 520px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      #banner.visible {
+        display: inline-flex;
+      }
+
+      #dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: #38bdf8;
+        box-shadow: 0 0 10px #38bdf8;
+        flex-shrink: 0;
+      }
+
+      #speedChip {
+        font-size: 10px;
+        text-transform: uppercase;
+        padding: 1px 6px;
+        border-radius: 999px;
+        background: rgba(56, 189, 248, 0.16);
+        color: #7dd3fc;
+        flex-shrink: 0;
+      }
+
+      svg#canvas {
+        position: fixed;
+        inset: 0;
+        width: 100vw;
+        height: 100vh;
+      }
+
+      #edithCursor {
+        position: fixed;
+        left: 0;
+        top: 0;
+        width: 28px;
+        height: 28px;
+        pointer-events: none;
+        opacity: 0;
+        transform: translate(-3px, -3px);
+        transition: left 120ms ease-out, top 120ms ease-out, opacity 120ms ease-out;
+        z-index: 20;
+      }
+
+      #edithCursor.visible {
+        opacity: 1;
+      }
+
+      #edithCursorRing {
+        position: absolute;
+        left: -9px;
+        top: -9px;
+        width: 24px;
+        height: 24px;
+        border-radius: 50%;
+        border: 2px solid #38bdf8;
+        opacity: 0;
+        transform: scale(0.6);
+      }
+
+      #edithCursor.clicking #edithCursorRing {
+        animation: cursorClickPulse 360ms ease-out forwards;
+      }
+
+      @keyframes cursorClickPulse {
+        0% {
+          transform: scale(0.55);
+          opacity: 0.95;
+        }
+        100% {
+          transform: scale(1.65);
+          opacity: 0;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="banner">
+      <span id="dot"></span>
+      <span id="statusText">E.D.I.T.H. Active</span>
+      <span id="speedChip" style="display: none"></span>
+    </div>
+    <div id="edithCursor" aria-hidden="true">
+      <div id="edithCursorRing"></div>
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+        <path
+          d="M4 3L19 11.5L11.5 13.5L9 20.5L4 3Z"
+          fill="#38bdf8"
+          stroke="#050810"
+          stroke-width="1.8"
+          stroke-linejoin="round"
+        />
+      </svg>
+    </div>
+    <svg id="canvas" viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg>
+    <script>
+      const { ipcRenderer } = require('electron');
+      const canvas = document.getElementById('canvas');
+      const banner = document.getElementById('banner');
+      const statusText = document.getElementById('statusText');
+      const speedChip = document.getElementById('speedChip');
+      const dot = document.getElementById('dot');
+      const cursorEl = document.getElementById('edithCursor');
+
+      let hideBannerTimer = null;
+
+      function clipStatus(raw) {
+        const clean = String(raw || '').replace(/\s+/g, ' ').trim();
+        if (clean.length <= 58) return clean;
+        return clean.slice(0, 57) + '…';
+      }
+
+      function renderOverlay(payload) {
+        if (hideBannerTimer) {
+          clearTimeout(hideBannerTimer);
+          hideBannerTimer = null;
+        }
+
+        const annotations = Array.isArray(payload?.annotations) ? payload.annotations : [];
+        const rawMsg = typeof payload?.statusMessage === 'string' ? payload.statusMessage : '';
+        const msg = clipStatus(rawMsg);
+        const msgUpper = msg.toUpperCase();
+        const isTransientStop =
+          msgUpper.startsWith('STOPPED') ||
+          msgUpper.startsWith('YIELDED') ||
+          msgUpper.startsWith('REDIRECTED');
+        const cursor = payload?.cursor && typeof payload.cursor === 'object' ? payload.cursor : null;
+        const speed = typeof payload?.speed === 'string' ? payload.speed : '';
+
+        while (canvas.firstChild) canvas.removeChild(canvas.firstChild);
+
+        if (cursor && typeof cursor.x === 'number' && typeof cursor.y === 'number') {
+          const pctX = Math.max(0, Math.min(100, cursor.x / 10));
+          const pctY = Math.max(0, Math.min(100, cursor.y / 10));
+          cursorEl.style.left = pctX + 'vw';
+          cursorEl.style.top = pctY + 'vh';
+          cursorEl.classList.add('visible');
+          cursorEl.classList.remove('clicking');
+          if (cursor.clicking) {
+            void cursorEl.offsetWidth;
+            cursorEl.classList.add('clicking');
+          }
+        } else {
+          cursorEl.classList.remove('visible');
+          cursorEl.classList.remove('clicking');
+        }
+
+        if (!annotations.length && !cursor && !isTransientStop) {
+          banner.classList.remove('visible');
+          return;
+        }
+
+        banner.classList.add('visible');
+        statusText.textContent = msg || 'E.D.I.T.H. Acting · Esc×2 Stop';
+        if (speed) {
+          speedChip.textContent = speed;
+          speedChip.style.display = 'inline-block';
+        } else {
+          speedChip.style.display = 'none';
+        }
+
+        const accent = msgUpper.startsWith('STOPPED')
+          ? '#f87171'
+          : msgUpper.startsWith('YIELDED')
+            ? '#f59e0b'
+            : '#38bdf8';
+        dot.style.background = accent;
+        dot.style.boxShadow = '0 0 10px ' + accent;
+
+        if (isTransientStop && !annotations.length && !cursor) {
+          hideBannerTimer = setTimeout(() => {
+            banner.classList.remove('visible');
+            cursorEl.classList.remove('visible');
+          }, 2600);
+        }
+
+        const ns = 'http://www.w3.org/2000/svg';
+        for (const ann of annotations.slice(0, 8)) {
+          const box = ann.normalizedBox || { x: 440, y: 440, w: 120, h: 60 };
+          const isGuide = ann.mode === 'guide' || ann.kind === 'guide_circle';
+          const color = isGuide ? '#38bdf8' : ann.mode === 'dry_run' ? '#f59e0b' : '#34d399';
+          const x = Math.max(4, Number(box.x) || 0);
+          const y = Math.max(4, Number(box.y) || 0);
+          const w = Math.max(24, Number(box.w) || 40);
+          const h = Math.max(24, Number(box.h) || 30);
+
+          const rect = document.createElementNS(ns, 'rect');
+          rect.setAttribute('x', String(x));
+          rect.setAttribute('y', String(y));
+          rect.setAttribute('width', String(w));
+          rect.setAttribute('height', String(h));
+          rect.setAttribute('rx', '6');
+          rect.setAttribute('fill', isGuide ? 'rgba(56, 189, 248, 0.10)' : 'rgba(245, 158, 11, 0.12)');
+          rect.setAttribute('stroke', color);
+          rect.setAttribute('stroke-width', '3');
+          canvas.appendChild(rect);
+
+          if (isGuide) {
+            const cx = x + w / 2;
+            const cy = y + h / 2;
+            const r = Math.max(w, h) / 2 + 12;
+            const circle = document.createElementNS(ns, 'circle');
+            circle.setAttribute('cx', String(cx));
+            circle.setAttribute('cy', String(cy));
+            circle.setAttribute('r', String(r));
+            circle.setAttribute('fill', 'none');
+            circle.setAttribute('stroke', '#38bdf8');
+            circle.setAttribute('stroke-width', '2.5');
+            circle.setAttribute('stroke-dasharray', '6 4');
+            canvas.appendChild(circle);
+          }
+
+          const labelText = [ann.targetHandle, ann.label].filter(Boolean).join(' · ').slice(0, 48);
+          if (labelText) {
+            const tagY = y > 34 ? y - 24 : Math.min(972, y + h + 4);
+            const tagW = Math.min(420, Math.max(88, labelText.length * 7 + 16));
+            const tagBg = document.createElementNS(ns, 'rect');
+            tagBg.setAttribute('x', String(x));
+            tagBg.setAttribute('y', String(tagY));
+            tagBg.setAttribute('width', String(tagW));
+            tagBg.setAttribute('height', '20');
+            tagBg.setAttribute('rx', '4');
+            tagBg.setAttribute('fill', 'rgba(10, 14, 23, 0.92)');
+            tagBg.setAttribute('stroke', color);
+            tagBg.setAttribute('stroke-width', '1.5');
+            canvas.appendChild(tagBg);
+
+            const textEl = document.createElementNS(ns, 'text');
+            textEl.setAttribute('x', String(x + 8));
+            textEl.setAttribute('y', String(tagY + 14));
+            textEl.setAttribute('fill', '#f8fafc');
+            textEl.setAttribute('font-size', '11');
+            textEl.setAttribute('font-weight', '600');
+            textEl.textContent = labelText;
+            canvas.appendChild(textEl);
+          }
+        }
+      }
+
+      ipcRenderer.on('overlay-data', (_event, data) => {
+        renderOverlay(data || {});
+      });
+    </script>
+  </body>
+</html>

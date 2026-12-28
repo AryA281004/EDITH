@@ -26,7 +26,19 @@ export type EventType =
   | 'connector_sync_start'
   | 'connector_sync_end'
   | 'approval_requested'
-  | 'approval_resolved';
+  | 'approval_resolved'
+  | 'computer_session_start'
+  | 'computer_session_update'
+  | 'computer_session_end'
+  | 'computer_step'
+  | 'computer_action_blocked'
+  | 'computer_stream_command'
+  | 'computer_companion_status'
+  | 'computer_emergency_stop'
+  | 'computer_user_interrupt'
+  | 'computer_annotation'
+  | 'computer_live_connected'
+  | 'computer_live_closed';
 
 export interface BusEvent {
   id: string;

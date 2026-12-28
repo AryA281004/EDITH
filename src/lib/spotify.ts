@@ -167,6 +167,16 @@ export function formatTrackDuration(ms: number): string {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
+export function computeProgressPercent(progressMs: number, durationMs: number): number {
+  if (!Number.isFinite(progressMs) || !Number.isFinite(durationMs) || durationMs <= 0) return 0;
+  return Math.max(0, Math.min(100, (progressMs / durationMs) * 100));
+}
+
+export function shouldShowSpotifyMiniBar(pathname: string): boolean {
+  const clean = String(pathname || '/').replace(/\/+$/, '') || '/';
+  return clean !== '/spotify';
+}
+
 /** Restricts external Spotify links and album art URLs strictly to trusted HTTPS Spotify hosts. */
 export function sanitizeExternalSpotifyUrl(rawUrl: string | undefined | null): string | null {
   if (!rawUrl) return null;

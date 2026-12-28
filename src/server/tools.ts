@@ -8,6 +8,8 @@ import {
   isInstanceTool,
 } from '../lib/instanceGuard';
 import { computeBrainSpeedScore, computeSystemHealthScore } from '../lib/localContext';
+import type { ComputerAdapterKind, ExecutionMode } from '../lib/computerUse';
+import { computerEngine } from './computerEngine';
 import { loadState, recordAction, saveState, type ReconFinding } from './db';
 import { eventBus } from './eventBus';
 import {
@@ -539,6 +541,70 @@ export const EDITH_FUNCTION_TOOLS = [
         kind: { type: 'string', description: '"recent", "liked", "top_tracks", or "top_artists".' },
         time_range: { type: 'string', description: 'For top items: "short_term", "medium_term", or "long_term".' },
       },
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'computer_start_task',
+    description: 'Start an autonomous Freefall-parity Computer Use task session (Observe -> Plan -> Validate -> Execute -> Verify). Defaults to safe dry_run mode unless another mode is explicitly set.',
+    parameters: {
+      type: 'object',
+      properties: {
+        task: { type: 'string', description: 'Natural-language task description to execute or simulate on screen.' },
+        mode: { type: 'string', description: 'Optional mode: "dry_run", "background", "drive", or "guide".' },
+        start_url: { type: 'string', description: 'Optional public http/https URL to open first in Chromium.' },
+        adapter: { type: 'string', description: 'Optional adapter: "browser", "windows_companion", or "screen_observer".' },
+      },
+      required: ['task'],
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'computer_status',
+    description: 'Check current Computer Use session state, execution mode, active app, and detected #N elements.',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    type: 'function' as const,
+    name: 'computer_control',
+    description: 'Pause, resume, or emergency-stop the active Computer Use session.',
+    parameters: {
+      type: 'object',
+      properties: {
+        command: { type: 'string', description: '"pause", "resume", or "stop".' },
+        reason: { type: 'string', description: 'Optional reason for the state change.' },
+      },
+      required: ['command'],
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'computer_observe_screen',
+    description: 'Capture a fresh screen observation with interactive #N elements and active window details.',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    type: 'function' as const,
+    name: 'computer_command',
+    description: 'Run a single Freefall command (e.g., "click #1", "scroll down", "open example.com", "point \'Click Save\'") through the safety engine.',
+    parameters: {
+      type: 'object',
+      properties: {
+        command: { type: 'string', description: 'Single Freefall command or instant phrase.' },
+      },
+      required: ['command'],
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'computer_set_mode',
+    description: 'Switch E.D.I.T.H. Computer Use execution mode between dry_run, background, drive, and guide.',
+    parameters: {
+      type: 'object',
+      properties: {
+        mode: { type: 'string', description: '"dry_run", "background", "drive", or "guide".' },
+      },
+      required: ['mode'],
     },
   },
 ];
@@ -1450,6 +1516,89 @@ export async function executeToolCall(
       }
       break;
     }
+    case 'computer_start_task': {
+      try {
+        const mode = args.mode && ['dry_run', 'background', 'drive', 'guide'].includes(String(args.mode))
+          ? (String(args.mode) as ExecutionMode)
+          : undefined;
+        const adapter = args.adapter && ['browser', 'windows_companion', 'screen_observer'].includes(String(args.adapter))
+          ? (String(args.adapter) as ComputerAdapterKind)
+          : undefined;
+        const sess = await computerEngine.startSession({
+          task: String(args.task || '').trim(),
+          mode,
+          adapter,
+          startUrl: args.start_url ? String(args.start_url) : undefined,
+        });
+        output = { started: true, sessionId: sess.id, mode: sess.mode, adapter: sess.adapter, status: sess.statusMessage };
+      } catch (err) {
+        output = { error: (err as Error).message };
+      }
+      break;
+    }
+    case 'computer_status': {
+      const sess = computerEngine.getSession();
+      const obs = computerEngine.getLastObservation();
+      output = {
+        mode: computerEngine.getPolicy().mode,
+        session: sess ? { id: sess.id, phase: sess.phase, mode: sess.mode, actionCount: sess.actionCount, statusMessage: sess.statusMessage, finalSummary: sess.finalSummary } : null,
+        activeApp: obs?.activeApp || null,
+        url: obs?.url || null,
+        elementCount: obs?.elements.length || 0,
+      };
+      break;
+    }
+    case 'computer_control': {
+      const cmd = String(args.command || '').toLowerCase();
+      const reason = String(args.reason || 'Operator tool command');
+      if (cmd === 'pause') {
+        computerEngine.pauseSession(reason);
+        output = { ok: true, state: 'paused' };
+      } else if (cmd === 'resume') {
+        computerEngine.resumeSession();
+        output = { ok: true, state: 'resumed' };
+      } else {
+        const res = await computerEngine.emergencyStop(reason);
+        output = { ok: true, state: 'stopped', released: res.released };
+      }
+      break;
+    }
+    case 'computer_observe_screen': {
+      try {
+        const obs = await computerEngine.observe({ includeScreenshot: false });
+        output = {
+          activeApp: obs.activeApp,
+          url: obs.url,
+          title: obs.title,
+          summary: obs.summary,
+          elements: obs.elements.slice(0, 20).map((e) => ({ handle: e.handle, role: e.role, label: e.label })),
+        };
+      } catch (err) {
+        output = { error: (err as Error).message };
+      }
+      break;
+    }
+    case 'computer_command': {
+      try {
+        const res = await computerEngine.runInstantOrCommand(String(args.command || ''));
+        output = res.handled ? { ok: true, step: res.step } : { ok: false, reason: res.reason };
+      } catch (err) {
+        output = { error: (err as Error).message };
+      }
+      break;
+    }
+    case 'computer_set_mode': {
+      const mode = String(args.mode || '') as ExecutionMode;
+      if (!['dry_run', 'background', 'drive', 'guide'].includes(mode)) {
+        output = { error: 'Invalid mode. Use dry_run, background, drive, or guide.' };
+        break;
+      }
+      s.computerPolicy.mode = mode;
+      s.computerPolicy.updatedAt = Date.now();
+      saveState();
+      output = { ok: true, mode };
+      break;
+    }
     default:
       output = { error: `Unknown tool: ${name}` };
   }
@@ -1516,6 +1665,8 @@ export async function runApprovedToolExecution(
       saveState();
       return { dispatched: true, to: payload.to, subject: payload.subject };
     }
+    case 'computer_action':
+      return await computerEngine.handleApprovedAction(payload);
     default:
       return { approved: true, action: actionType, payload };
   }

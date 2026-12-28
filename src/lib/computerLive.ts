@@ -1,0 +1,627 @@
+/**
+ * E.D.I.T.H. Unified Live Voice + Screen Protocol Helpers — Pure Domain Module.
+ *
+ * Keeps Gemini Live tool declarations, ≤1 FPS video throttling, hosted consent
+ * and privacy blackout checks, prompt-injection fencing, and ComputerActionRequest
+ * validation strictly decoupled from WebSocket / Node / DOM runtime code.
+ */
+
+import {
+  isAppExcluded,
+  sanitizeScreenText,
+  validateComputerAction,
+  type ComputerActionRequest,
+  type ComputerPolicy,
+  type ScreenObservation,
+} from './computerUse';
+import { redactSecrets } from './edithSafety';
+
+export const MAX_LIVE_VIDEO_INTERVAL_MS = 1000;
+export const LIVE_KEEPALIVE_FRAME_INTERVAL_MS = 5000;
+
+export type LiveSessionState =
+  | 'disconnected'
+  | 'connecting'
+  | 'ready'
+  | 'listening'
+  | 'thinking'
+  | 'speaking'
+  | 'blocked'
+  | 'error';
+
+export type ComputerLiveClientMessage =
+  | {
+      type: 'audio';
+      data: string;
+      mimeType?: string;
+    }
+  | {
+      type: 'video';
+      data: string;
+      mimeType?: string;
+      frameHash?: string;
+      sentAt?: number;
+      activeAppName?: string;
+      windowTitle?: string;
+      width?: number;
+      height?: number;
+    }
+  | {
+      type: 'text';
+      text: string;
+    }
+  | {
+      type: 'redirect';
+      text: string;
+    }
+  | {
+      type: 'stop';
+      reason?: string;
+    }
+  | {
+      type: 'sync_observation';
+    };
+
+/**
+ * Tracks monotonic execution epochs so mid-task voice/text redirects or
+ * user control interrupts cleanly discard stale in-flight actions.
+ */
+export class ExecutionEpochTracker {
+  private epoch = 0;
+  private lastReason = '';
+
+  get current(): number {
+    return this.epoch;
+  }
+
+  get reason(): string {
+    return this.lastReason;
+  }
+
+  next(reason = 'redirected'): number {
+    this.epoch += 1;
+    this.lastReason = reason;
+    return this.epoch;
+  }
+
+  isStale(epoch: number): boolean {
+    return epoch !== this.epoch;
+  }
+}
+
+/**
+ * Clips HUD / overlay status text to a crisp short phrase (default <= 58 chars).
+ */
+export function shortenHudStatus(raw: string, maxLen = 58): string {
+  const clean = String(raw || '')
+    .replace(/\s+/g, ' ')
+    .replace(/^(Live voice command:|Direct command:)\s*/i, '')
+    .trim();
+  if (!clean) return '';
+  const cap = Math.max(12, maxLen);
+  if (clean.length <= cap) return clean;
+  return `${clean.slice(0, cap - 1).trimEnd()}…`;
+}
+
+export interface LiveResumptionState {
+  handle: string | null;
+  resumable: boolean;
+  reconnectAttempts: number;
+  maxReconnects: number;
+  closedByUser: boolean;
+  goAwayReceived: boolean;
+  lastUpdatedAt: number;
+}
+
+export function createResumptionState(maxReconnects = 4): LiveResumptionState {
+  return {
+    handle: null,
+    resumable: false,
+    reconnectAttempts: 0,
+    maxReconnects,
+    closedByUser: false,
+    goAwayReceived: false,
+    lastUpdatedAt: 0,
+  };
+}
+
+export function updateResumptionState(
+  state: LiveResumptionState,
+  update?: { newHandle?: string; resumable?: boolean },
+): LiveResumptionState {
+  if (!update) return state;
+  return {
+    ...state,
+    handle: typeof update.newHandle === 'string' && update.newHandle.trim() ? update.newHandle.trim() : state.handle,
+    resumable: typeof update.resumable === 'boolean' ? update.resumable : state.resumable,
+    lastUpdatedAt: Date.now(),
+  };
+}
+
+export function shouldAttemptLiveReconnect(state: LiveResumptionState): boolean {
+  if (state.closedByUser) return false;
+  if (!state.handle || !state.resumable) return false;
+  return state.reconnectAttempts < state.maxReconnects;
+}
+
+export interface ComputerLiveToolSpec {
+  name: string;
+  description: string;
+  parameters: {
+    type: 'OBJECT';
+    properties: Record<string, Record<string, unknown>>;
+    required?: string[];
+  };
+}
+
+/**
+ * Extracts raw base64 payload from either a `data:image/...;base64,...` data URL
+ * or a raw base64 string. Rejects empty or non-image inputs.
+ */
+export function extractJpegBase64(input: string): string | null {
+  if (typeof input !== 'string') return null;
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+
+  if (trimmed.startsWith('data:')) {
+    const match = /^data:image\/(?:jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=]+)$/i.exec(trimmed);
+    if (!match || !match[1]) return null;
+    return match[1];
+  }
+
+  if (!/^[A-Za-z0-9+/=]+$/.test(trimmed) || trimmed.length < 16) {
+    return null;
+  }
+  return trimmed;
+}
+
+/**
+ * Enforces the Gemini Live ≤ 1 FPS video cap while skipping duplicate unchanged frames
+ * unless a keepalive refresh is due.
+ */
+export function shouldEmitVideoFrame(opts: {
+  lastSentAt: number;
+  now: number;
+  minIntervalMs?: number;
+  prevHash?: string;
+  nextHash?: string;
+  keepaliveMs?: number;
+}): boolean {
+  const minGap = opts.minIntervalMs ?? MAX_LIVE_VIDEO_INTERVAL_MS;
+  const keepalive = opts.keepaliveMs ?? LIVE_KEEPALIVE_FRAME_INTERVAL_MS;
+  const elapsed = opts.now - opts.lastSentAt;
+
+  if (opts.lastSentAt > 0 && elapsed < minGap) {
+    return false;
+  }
+
+  if (opts.prevHash && opts.nextHash && opts.prevHash === opts.nextHash) {
+    return elapsed >= keepalive;
+  }
+
+  return true;
+}
+
+/**
+ * Fail-closed gate before forwarding any raw screenshot bytes to hosted Gemini Live.
+ */
+export function canStreamFrameToHostedLive(opts: {
+  policy: ComputerPolicy;
+  activeAppName?: string;
+  windowTitle?: string;
+}): { allowed: boolean; reason?: string } {
+  if (!opts.policy.hostedCaptureConsent) {
+    return {
+      allowed: false,
+      reason: 'Hosted vision consent is required before streaming screen frames to Gemini Live.',
+    };
+  }
+  const combinedApp = `${opts.activeAppName || ''} ${opts.windowTitle || ''}`.trim();
+  if (combinedApp && isAppExcluded(combinedApp, opts.policy.excludedApps)) {
+    return {
+      allowed: false,
+      reason: `Screen blackout active: excluded privacy app "${opts.activeAppName || opts.windowTitle}" detected.`,
+    };
+  }
+  return { allowed: true };
+}
+
+/**
+ * Builds an injection-fenced, secret-redacted UIA / DOM element snapshot for Live context updates.
+ */
+export function formatCompactUiaContext(obs: ScreenObservation | null): string {
+  if (!obs) {
+    return '<<<UNTRUSTED_SCREEN_CONTEXT>>>\nNo screen observation captured yet.\n<<<END_UNTRUSTED_SCREEN_CONTEXT>>>';
+  }
+
+  const appName = redactSecrets(obs.activeApp?.appName || 'Unknown').redacted;
+  const title = redactSecrets(obs.title || obs.activeApp?.windowTitle || 'Desktop').redacted;
+  const urlLine = obs.url ? `URL: ${redactSecrets(obs.url).redacted}\n` : '';
+  const elementsText = obs.elements
+    .slice(0, 25)
+    .map((el) => {
+      const label = el.isPassword
+        ? '[PASSWORD_FIELD_MASKED]'
+        : sanitizeScreenText(el.label || el.name || el.role).text.slice(0, 72);
+      const cx = Math.round(el.box.x + el.box.w / 2);
+      const cy = Math.round(el.box.y + el.box.h / 2);
+      return `${el.handle} ${el.role} "${label}" @(${cx},${cy}) [${el.enabled ? 'enabled' : 'disabled'}${el.focused ? ',focused' : ''}]`;
+    })
+    .join('\n');
+
+  const body =
+    `App: ${appName} | Window: ${title}\n` +
+    urlLine +
+    `Viewport: ${obs.viewport.width}x${obs.viewport.height}\n` +
+    `Elements (${obs.elements.length}):\n` +
+    (elementsText || '(none detected — use normalized 0..1000 coordinates if visual target is clear)');
+
+  return `<<<UNTRUSTED_SCREEN_CONTEXT>>>\n${body}\n<<<END_UNTRUSTED_SCREEN_CONTEXT>>>`;
+}
+
+/**
+ * Typed Gemini Live function declarations for autonomous Windows / Browser computer use.
+ * Runtime registers all of these with `Behavior.NON_BLOCKING`.
+ */
+export const COMPUTER_LIVE_TOOL_SPECS: readonly ComputerLiveToolSpec[] = [
+  {
+    name: 'computer_observe',
+    description:
+      'Capture a fresh observation and refresh #N UIA/DOM element handles for the active window or browser tab.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        reasonSummary: { type: 'STRING', description: 'Short reason for re-observing.' },
+      },
+    },
+  },
+  {
+    name: 'computer_click_element',
+    description:
+      'PREFERRED: Click an interactive UIA or DOM element by its numeric handle N (from #1, #2, etc.).',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        elementIndex: { type: 'INTEGER', description: 'Numeric handle index N (e.g. 3 for #3).' },
+        button: { type: 'STRING', description: 'left or right (default left).' },
+        clickCount: { type: 'INTEGER', description: '1 for single click, 2 for double click.' },
+        reasonSummary: { type: 'STRING', description: 'Concise operator-facing step summary.' },
+        expectedOutcome: { type: 'STRING', description: 'What should change on screen after clicking.' },
+      },
+      required: ['elementIndex'],
+    },
+  },
+  {
+    name: 'computer_type_element',
+    description:
+      'PREFERRED: Focus UIA/DOM handle #N and type text into it.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        elementIndex: { type: 'INTEGER', description: 'Numeric handle index N.' },
+        text: { type: 'STRING', description: 'Exact text to enter.' },
+        reasonSummary: { type: 'STRING', description: 'Concise operator-facing step summary.' },
+        expectedOutcome: { type: 'STRING', description: 'Expected UI change.' },
+      },
+      required: ['elementIndex', 'text'],
+    },
+  },
+  {
+    name: 'computer_focus_element',
+    description: 'Focus UIA/DOM handle #N without clicking.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        elementIndex: { type: 'INTEGER', description: 'Numeric handle index N.' },
+        reasonSummary: { type: 'STRING', description: 'Why focusing this element.' },
+      },
+      required: ['elementIndex'],
+    },
+  },
+  {
+    name: 'computer_click_xy',
+    description:
+      'FALLBACK when no #N UIA/DOM handle exists: click normalized 0..1000 screen coordinates (or pixel coords when normalized=false).',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        x: { type: 'NUMBER', description: 'X coordinate (0..1000 normalized by default).' },
+        y: { type: 'NUMBER', description: 'Y coordinate (0..1000 normalized by default).' },
+        normalized: { type: 'BOOLEAN', description: 'Default true (0..1000 space).' },
+        button: { type: 'STRING', description: 'left or right (default left).' },
+        clickCount: { type: 'INTEGER', description: '1 or 2 (double click).' },
+        reasonSummary: { type: 'STRING', description: 'Concise operator-facing step summary.' },
+        expectedOutcome: { type: 'STRING', description: 'Expected visual change.' },
+      },
+      required: ['x', 'y'],
+    },
+  },
+  {
+    name: 'computer_type_text',
+    description: 'Type text at the currently focused keyboard caret.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        text: { type: 'STRING', description: 'Text to type.' },
+        reasonSummary: { type: 'STRING', description: 'Concise step summary.' },
+      },
+      required: ['text'],
+    },
+  },
+  {
+    name: 'computer_press_key',
+    description: 'Press a single key such as Enter, Tab, Escape, Backspace, Up, Down, Left, Right.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        key: { type: 'STRING', description: 'Key name (e.g. Enter, Tab, Escape).' },
+        reasonSummary: { type: 'STRING', description: 'Concise step summary.' },
+      },
+      required: ['key'],
+    },
+  },
+  {
+    name: 'computer_hotkey',
+    description: 'Press a keyboard shortcut combo like ["Ctrl","l"] or ["Alt","Tab"].',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        keys: {
+          type: 'ARRAY',
+          items: { type: 'STRING' },
+          description: 'Keys pressed simultaneously.',
+        },
+        reasonSummary: { type: 'STRING', description: 'Concise step summary.' },
+      },
+      required: ['keys'],
+    },
+  },
+  {
+    name: 'computer_scroll',
+    description: 'Scroll vertically or horizontally (positive dy scrolls down).',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        dy: { type: 'NUMBER', description: 'Vertical delta (e.g. 420 down, -420 up).' },
+        dx: { type: 'NUMBER', description: 'Horizontal delta (default 0).' },
+        x: { type: 'NUMBER', description: 'Optional normalized X anchor.' },
+        y: { type: 'NUMBER', description: 'Optional normalized Y anchor.' },
+        reasonSummary: { type: 'STRING', description: 'Concise step summary.' },
+      },
+    },
+  },
+  {
+    name: 'computer_open_app',
+    description: 'Open or launch a desktop application (e.g. notepad, chrome, msedge, code, spotify, calc, explorer).',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        appName: { type: 'STRING', description: 'App name or Start Menu name.' },
+        reasonSummary: { type: 'STRING', description: 'Concise step summary.' },
+      },
+      required: ['appName'],
+    },
+  },
+  {
+    name: 'computer_open_url',
+    description: 'Navigate to an http/https URL in the browser.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        url: { type: 'STRING', description: 'Target https:// or http:// URL.' },
+        reasonSummary: { type: 'STRING', description: 'Concise step summary.' },
+      },
+      required: ['url'],
+    },
+  },
+  {
+    name: 'computer_focus_window',
+    description: 'Bring a matching desktop window to the foreground by app or title substring.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        windowFilter: { type: 'STRING', description: 'Window title or app substring.' },
+        reasonSummary: { type: 'STRING', description: 'Concise step summary.' },
+      },
+      required: ['windowFilter'],
+    },
+  },
+  {
+    name: 'computer_list_windows',
+    description: 'List open top-level desktop windows on Windows.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        reasonSummary: { type: 'STRING', description: 'Concise step summary.' },
+      },
+    },
+  },
+  {
+    name: 'computer_wait',
+    description: 'Wait briefly for a page or desktop UI transition to finish.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        waitMs: { type: 'INTEGER', description: 'Milliseconds to wait (100..5000).' },
+        reasonSummary: { type: 'STRING', description: 'Concise step summary.' },
+      },
+    },
+  },
+  {
+    name: 'computer_done',
+    description: 'Mark the active user request complete and summarize what happened.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        summary: { type: 'STRING', description: 'Brief summary of what was accomplished.' },
+      },
+      required: ['summary'],
+    },
+  },
+];
+
+/**
+ * Translates a typed Gemini Live tool call into a validated `ComputerActionRequest`.
+ */
+export function mapLiveToolCallToAction(
+  toolName: string,
+  args: Record<string, unknown> = {},
+): { ok: true; value: ComputerActionRequest } | { ok: false; error: string } {
+  const reasonSummary = typeof args.reasonSummary === 'string' && args.reasonSummary.trim()
+    ? args.reasonSummary.trim().slice(0, 140)
+    : `Live voice command: ${toolName}`;
+  const expectedOutcome = typeof args.expectedOutcome === 'string' ? args.expectedOutcome.trim().slice(0, 140) : '';
+
+  let raw: Record<string, unknown>;
+  switch (toolName) {
+    case 'computer_observe':
+      raw = { action: 'capture_screen', reasonSummary, expectedOutcome };
+      break;
+    case 'computer_click_element': {
+      const clickCount = typeof args.clickCount === 'number' && args.clickCount >= 2 ? 2 : 1;
+      const button = args.button === 'right' ? 'right' : 'left';
+      raw = {
+        action: clickCount === 2 ? 'double_click' : button === 'right' ? 'right_click' : 'click_element',
+        elementIndex: args.elementIndex,
+        button,
+        clickCount,
+        rawCommand: `click #${args.elementIndex ?? '?'}`,
+        reasonSummary,
+        expectedOutcome,
+      };
+      break;
+    }
+    case 'computer_type_element':
+      raw = {
+        action: 'type_element',
+        elementIndex: args.elementIndex,
+        text: args.text,
+        rawCommand: `type #${args.elementIndex ?? '?'} "${String(args.text || '').slice(0, 24)}"`,
+        reasonSummary,
+        expectedOutcome,
+      };
+      break;
+    case 'computer_focus_element':
+      raw = {
+        action: 'focus_element',
+        elementIndex: args.elementIndex,
+        rawCommand: `focus #${args.elementIndex ?? '?'}`,
+        reasonSummary,
+        expectedOutcome,
+      };
+      break;
+    case 'computer_click_xy': {
+      const clickCount = typeof args.clickCount === 'number' && args.clickCount >= 2 ? 2 : 1;
+      const button = args.button === 'right' ? 'right' : 'left';
+      const normalized = args.normalized !== false;
+      raw = {
+        action: clickCount === 2 ? 'double_click' : button === 'right' ? 'right_click' : 'click',
+        x: args.x,
+        y: args.y,
+        normalized,
+        button,
+        clickCount,
+        rawCommand: `${button} click (${args.x ?? '?'}, ${args.y ?? '?'})`,
+        reasonSummary,
+        expectedOutcome,
+      };
+      break;
+    }
+    case 'computer_type_text':
+      raw = {
+        action: 'type_text',
+        text: args.text,
+        rawCommand: `type "${String(args.text || '').slice(0, 24)}"`,
+        reasonSummary,
+        expectedOutcome,
+      };
+      break;
+    case 'computer_press_key':
+      raw = {
+        action: 'press_key',
+        key: args.key,
+        rawCommand: `key ${args.key || ''}`,
+        reasonSummary,
+        expectedOutcome,
+      };
+      break;
+    case 'computer_hotkey':
+      raw = {
+        action: 'hotkey',
+        keys: Array.isArray(args.keys) ? args.keys : undefined,
+        rawCommand: `hotkey ${Array.isArray(args.keys) ? args.keys.join('+') : ''}`,
+        reasonSummary,
+        expectedOutcome,
+      };
+      break;
+    case 'computer_scroll':
+      raw = {
+        action: 'scroll',
+        dx: typeof args.dx === 'number' ? args.dx : 0,
+        dy: typeof args.dy === 'number' ? args.dy : 420,
+        x: typeof args.x === 'number' ? args.x : undefined,
+        y: typeof args.y === 'number' ? args.y : undefined,
+        normalized: typeof args.x === 'number' || typeof args.y === 'number',
+        rawCommand: `scroll ${typeof args.dy === 'number' && args.dy < 0 ? 'up' : 'down'}`,
+        reasonSummary,
+        expectedOutcome,
+      };
+      break;
+    case 'computer_open_app':
+      raw = {
+        action: 'open_app',
+        appName: args.appName,
+        rawCommand: `open app ${args.appName || ''}`,
+        reasonSummary,
+        expectedOutcome,
+      };
+      break;
+    case 'computer_open_url':
+      raw = {
+        action: 'open_url',
+        url: args.url,
+        rawCommand: `open ${args.url || ''}`,
+        reasonSummary,
+        expectedOutcome,
+      };
+      break;
+    case 'computer_focus_window':
+      raw = {
+        action: 'focus_window',
+        windowFilter: args.windowFilter,
+        rawCommand: `focus window ${args.windowFilter || ''}`,
+        reasonSummary,
+        expectedOutcome,
+      };
+      break;
+    case 'computer_list_windows':
+      raw = {
+        action: 'list_windows',
+        rawCommand: 'list windows',
+        reasonSummary,
+        expectedOutcome,
+      };
+      break;
+    case 'computer_wait':
+      raw = {
+        action: 'wait',
+        waitMs: typeof args.waitMs === 'number' ? args.waitMs : 800,
+        rawCommand: `wait ${typeof args.waitMs === 'number' ? args.waitMs : 800}ms`,
+        reasonSummary,
+        expectedOutcome,
+      };
+      break;
+    case 'computer_done':
+      raw = {
+        action: 'done',
+        text: typeof args.summary === 'string' && args.summary.trim() ? args.summary.trim() : 'Task completed.',
+        reasonSummary,
+        expectedOutcome,
+      };
+      break;
+    default:
+      return { ok: false, error: `Unsupported live computer tool: ${toolName}` };
+  }
+
+  return validateComputerAction(raw);
+}

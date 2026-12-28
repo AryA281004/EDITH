@@ -1,5 +1,6 @@
 import { ChevronDown } from 'lucide-react';
 import { computeBrainSpeedScore, computeSystemHealthScore } from '../../lib/localContext';
+import { SpotifyMiniPlayer } from '../SpotifyMiniPlayer';
 import {
   ago,
   HeadroomRow,
@@ -20,8 +21,10 @@ interface HudSystemPanelProps {
   localCtx: LocalContextPayload | null;
   foldedSys: boolean;
   foldedNow: boolean;
+  foldedSpotify: boolean;
   onFoldSys: () => void;
   onFoldNow: () => void;
+  onFoldSpotify: () => void;
   onOpenInfo: () => void;
   onOpenLogs: () => void;
 }
@@ -35,8 +38,10 @@ export function HudSystemPanel({
   localCtx,
   foldedSys,
   foldedNow,
+  foldedSpotify,
   onFoldSys,
   onFoldNow,
+  onFoldSpotify,
   onOpenInfo,
   onOpenLogs,
 }: HudSystemPanelProps) {
@@ -156,7 +161,7 @@ export function HudSystemPanel({
         <div className="jv-body">
           <div>
             <ol className="jv-feed">
-              {(stats?.actions ?? []).slice(0, 5).map((a) => (
+              {(stats?.actions ?? []).slice(0, foldedSpotify ? 5 : 2).map((a) => (
                 <li key={a.id}>
                   <b>{a.tool.replace(/_/g, ' ')}</b>
                   <time>{ago(a.ts)}</time>
@@ -168,6 +173,8 @@ export function HudSystemPanel({
           </div>
         </div>
       </aside>
+
+      <SpotifyMiniPlayer variant="hud" folded={foldedSpotify} onToggleFold={onFoldSpotify} />
     </div>
   );
 }

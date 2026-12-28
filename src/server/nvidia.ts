@@ -105,6 +105,9 @@ export async function streamNvidiaChatTurn(opts: {
   messages: NvidiaMessage[];
   includeTools: boolean;
   maxTokens?: number;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  temperature?: number;
   onToken: (delta: string) => void;
 }): Promise<NvidiaStreamTurnResult> {
   const apiKey = process.env.NVIDIA_API_KEY?.trim();
@@ -112,9 +115,19 @@ export async function streamNvidiaChatTurn(opts: {
     throw new Error('NVIDIA_API_KEY is not configured');
   }
 
+  const controller = new AbortController();
+  const timer = opts.timeoutMs ? setTimeout(() => controller.abort(), opts.timeoutMs) : null;
+  const onExternalAbort = () => controller.abort();
+  if (opts.signal) {
+    if (opts.signal.aborted) controller.abort();
+    else opts.signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  try {
   const isUltraThinking = opts.model === 'nvidia/nemotron-3-ultra-550b-a55b';
   const res = await fetch(`${NVIDIA_BASE}/chat/completions`, {
     method: 'POST',
+    signal: controller.signal,
     headers: {
       Authorization: `Bearer ${apiKey}`,
       'Content-Type': 'application/json',
@@ -124,7 +137,7 @@ export async function streamNvidiaChatTurn(opts: {
       messages: opts.messages,
       ...(opts.includeTools ? { tools: toOpenAiTools(), tool_choice: 'auto' } : {}),
       max_tokens: opts.maxTokens ?? (isUltraThinking ? 16384 : 1024),
-      temperature: isUltraThinking ? 1 : 0.4,
+      temperature: opts.temperature ?? (isUltraThinking ? 1 : 0.4),
       ...(isUltraThinking
         ? {
             top_p: 0.95,
@@ -227,4 +240,75 @@ export async function streamNvidiaChatTurn(opts: {
   });
 
   return { text, toolCalls, rawToolCalls };
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (opts.signal) opts.signal.removeEventListener('abort', onExternalAbort);
+  }
+}
+
+export async function callNvidiaJsonCompletion(opts: {
+  model: string;
+  messages: NvidiaMessage[];
+  maxTokens?: number;
+  temperature?: number;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}): Promise<string> {
+  const apiKey = process.env.NVIDIA_API_KEY?.trim();
+  if (!apiKey) {
+    throw new Error('NVIDIA_API_KEY is not configured');
+  }
+
+  const maxAttempts = 2;
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 25_000);
+    const onExternalAbort = () => controller.abort();
+    if (opts.signal) {
+      if (opts.signal.aborted) controller.abort();
+      else opts.signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+    try {
+      const res = await fetch(`${NVIDIA_BASE}/chat/completions`, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: opts.model,
+          messages: opts.messages,
+          max_tokens: opts.maxTokens ?? 1200,
+          temperature: opts.temperature ?? 0.2,
+          stream: false,
+        }),
+      });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        const retryable = res.status === 429 || res.status >= 500;
+        const err = new Error(`NVIDIA NIM HTTP ${res.status}: ${errText.slice(0, 260)}`);
+        if (!retryable || attempt === maxAttempts) throw err;
+        lastErr = err;
+        await new Promise((r) => setTimeout(r, 350 * attempt));
+        continue;
+      }
+      const json = (await res.json()) as {
+        choices?: Array<{ message?: { content?: string | null } }>;
+      };
+      const raw = String(json.choices?.[0]?.message?.content ?? '');
+      const stripper = createThinkTagStripper();
+      return (stripper.push(raw) + stripper.flush()).trim();
+    } catch (err) {
+      if (opts.signal?.aborted) throw err;
+      lastErr = err;
+      if (attempt === maxAttempts) throw err;
+      await new Promise((r) => setTimeout(r, 350 * attempt));
+    } finally {
+      clearTimeout(timer);
+      if (opts.signal) opts.signal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('NVIDIA completion failed');
 }

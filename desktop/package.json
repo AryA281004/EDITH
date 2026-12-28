@@ -1,0 +1,58 @@
+{
+  "name": "edith-desktop",
+  "private": true,
+  "version": "1.0.0",
+  "description": "E.D.I.T.H. Native Desktop Application with built-in OS access, screen capture, UI Automation, and click-through HUD overlay.",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "build:rust": "cargo build --release --manifest-path rust-os-agent/Cargo.toml",
+    "build:win": "electron-builder --win nsis portable"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "ai.edith.desktop",
+    "productName": "E.D.I.T.H.",
+    "directories": {
+      "output": "../dist-desktop"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "overlay.html",
+      "win-native-agent.ps1",
+      "package.json",
+      "README.md"
+    ],
+    "extraResources": [
+      {
+        "from": "bin",
+        "to": "bin"
+      },
+      {
+        "from": "../dist",
+        "to": "app-dist"
+      },
+      {
+        "from": "../server.js",
+        "to": "server.js"
+      },
+      {
+        "from": "../.env.example",
+        "to": ".env.example"
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    }
+  }
+}

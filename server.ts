@@ -18,6 +18,12 @@ import { buildSlackManifestYaml } from './src/lib/slack';
 import { compareVoiceSignatures } from './src/lib/voicePrint';
 import { FRAME_MARK } from './src/lib/orbStates';
 import { type PermissionMode } from './src/lib/instanceGuard';
+import { sanitizeComputerPolicyPatch, type ComputerAdapterKind, type ExecutionMode } from './src/lib/computerUse';
+import { browserAdapter, getScreenObserverStatus, windowsCompanionBridge, type ExecutionResult } from './src/server/computerAdapters';
+import { computerEngine } from './src/server/computerEngine';
+import { attachComputerLiveServer } from './src/server/computerLiveSession';
+import { analyzeScreenFrame, getProviderCatalog } from './src/server/computerProviders';
+import { handleMcpJsonRpc, verifyMcpAuth } from './src/server/mcpServer';
 import { loadState, recordAction, saveState } from './src/server/db';
 import {
   executeInstanceListDir,
@@ -187,7 +193,7 @@ function buildSystemInstruction(opts: {
   const callMe = opts.callMe ? ` Address the user as "${opts.callMe}" occasionally.` : '';
   const toolsBlock =
     opts.toolsArmed !== false
-      ? 'You have real executable apps, Spotify music control, and Skydive instance access tools: full Spotify control (spotify_now_playing, spotify_play, spotify_pause, spotify_skip, spotify_volume, spotify_seek, spotify_playback_mode, spotify_queue, spotify_search, spotify_devices, spotify_playlists, spotify_create_playlist, spotify_like_track, spotify_library_stats), workspace file/dir tools (instance_list_dir, instance_find_files, instance_read_file, instance_write_file, instance_delete_file), live process & port inspection (instance_processes), direct instance command execution (instance_exec — requires operator permission), live weather (get_weather), webpage reader (fetch_webpage), Wikipedia lookup (wiki_lookup), GitHub repo lookup (github_lookup), crypto/FX markets (get_market_price), memory vault (remember_fact, recall_memories, forget_memory), reminders, calendar events, email drafting/sending, system diagnostics, security posture scans, calculator, Google search, and user-installed custom apps/webhooks (run_custom_app). When an action returns status awaiting_approval, clearly state what exact command or file action is awaiting permission and tell the operator to click Approve or say "Approve". '
+      ? 'You have real executable apps, Spotify music control, Freefall-parity Computer Use (computer_start_task, computer_status, computer_control, computer_observe_screen, computer_command, computer_set_mode — safe dry_run default, plus background, drive, and guide modes), and Skydive instance access tools: full Spotify control (spotify_now_playing, spotify_play, spotify_pause, spotify_skip, spotify_volume, spotify_seek, spotify_playback_mode, spotify_queue, spotify_search, spotify_devices, spotify_playlists, spotify_create_playlist, spotify_like_track, spotify_library_stats), workspace file/dir tools (instance_list_dir, instance_find_files, instance_read_file, instance_write_file, instance_delete_file), live process & port inspection (instance_processes), direct instance command execution (instance_exec — requires operator permission), live weather (get_weather), webpage reader (fetch_webpage), Wikipedia lookup (wiki_lookup), GitHub repo lookup (github_lookup), crypto/FX markets (get_market_price), memory vault (remember_fact, recall_memories, forget_memory), reminders, calendar events, email drafting/sending, system diagnostics, security posture scans, calculator, Google search, and user-installed custom apps/webhooks (run_custom_app). When an action returns status awaiting_approval, clearly state what exact command or file action is awaiting permission and tell the operator to click Approve or say "Approve". '
       : 'Answer directly from your knowledge in crisp, confident sentences without mentioning tools or lookups. ';
 
   return (
@@ -225,6 +231,20 @@ async function startServer() {
     return true;
   };
 
+  const enforceComputerMutationOrigin = (req: express.Request, res: express.Response): boolean => {
+    const originHeader = req.headers.origin;
+    if (!originHeader) return true;
+    if (isAllowedRequestOrigin(originHeader)) return true;
+    try {
+      const parsed = new URL(originHeader);
+      if (req.headers.host && parsed.host === req.headers.host) return true;
+    } catch {
+      // fall through to 403
+    }
+    res.status(403).json({ error: 'Forbidden origin for computer-use mutation' });
+    return false;
+  };
+
   const sendSpotifyError = (res: express.Response, err: unknown) => {
     if (err instanceof SpotifyApiError) {
       res.status(err.status >= 400 && err.status < 600 ? err.status : 500).json({ error: err.message });
@@ -234,6 +254,10 @@ async function startServer() {
   };
 
   // ------------------------------------------------------------------ Health & Stats
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, name: 'E.D.I.T.H.' });
+  });
+
   app.get('/api/edith/health', (_req, res) => {
     const s = loadState();
     const hasNvidia = hasNvidiaKey();
@@ -1532,6 +1556,9 @@ async function startServer() {
     item.result = JSON.stringify({ denied: true, message: 'Denied by operator' });
     recordAction('approval', item.action_type, item.payload, `Denied by operator: ${item.description}`);
     saveState();
+    if (item.action_type === 'computer_action') {
+      computerEngine.handleDeniedAction(item.id);
+    }
 
     eventBus.publish('approval_resolved', {
       id: item.id,
@@ -2479,6 +2506,289 @@ async function startServer() {
     }
   });
 
+  // ------------------------------------------------------------------ Autonomous Computer Use (Freefall-Parity)
+  app.get('/api/computer/status', (_req, res) => {
+    res.json({
+      policy: computerEngine.getPolicy(),
+      session: computerEngine.getSession(),
+      lastObservation: computerEngine.getLastObservation(),
+      tasks: computerEngine.listTasks(),
+      notes: computerEngine.listAppNotes(),
+      latencies: computerEngine.getLatencies(30),
+      providers: getProviderCatalog(),
+      observer: getScreenObserverStatus(),
+      windowsCompanion: windowsCompanionBridge.getStatus(),
+      mcp: {
+        endpoint: '/api/computer/mcp',
+        tokenConfigured: Boolean(process.env.EDITH_MCP_TOKEN?.trim()),
+        loopbackOnly: process.env.EDITH_MCP_ALLOW_REMOTE !== 'true',
+      },
+    });
+  });
+
+  app.get('/api/computer/providers', (_req, res) => {
+    res.json({ providers: getProviderCatalog() });
+  });
+
+  app.get('/api/computer/latencies', (req, res) => {
+    const limit = Math.min(120, Math.max(1, Number(req.query.limit || 40)));
+    res.json({ latencies: computerEngine.getLatencies(limit) });
+  });
+
+  app.put('/api/computer/policy', (req, res) => {
+    if (!enforceComputerMutationOrigin(req, res)) return;
+    const s = loadState();
+    s.computerPolicy = sanitizeComputerPolicyPatch(s.computerPolicy, (req.body || {}) as Record<string, unknown>);
+    saveState();
+    windowsCompanionBridge.pushPolicySync(s.computerPolicy);
+    res.json({ ok: true, policy: s.computerPolicy });
+  });
+
+  app.post('/api/computer/consent', (req, res) => {
+    if (!enforceComputerMutationOrigin(req, res)) return;
+    const s = loadState();
+    const granted = Boolean(req.body?.granted);
+    s.computerPolicy.hostedCaptureConsent = granted;
+    s.computerPolicy.hostedConsentAt = granted ? Date.now() : null;
+    s.computerPolicy.updatedAt = Date.now();
+    saveState();
+    recordAction('computer', 'privacy_consent', { granted }, granted ? 'Operator granted hosted screen-frame consent' : 'Operator revoked hosted screen-frame consent');
+    res.json({ ok: true, policy: s.computerPolicy });
+  });
+
+  app.post('/api/computer/session/start', async (req, res) => {
+    if (!enforceComputerMutationOrigin(req, res)) return;
+    const task = String(req.body?.task || '').trim();
+    if (!task) {
+      res.status(400).json({ error: 'task description is required' });
+      return;
+    }
+    const mode = ['dry_run', 'background', 'drive', 'guide'].includes(String(req.body?.mode || ''))
+      ? (String(req.body.mode) as ExecutionMode)
+      : undefined;
+    const adapter = ['browser', 'screen_observer', 'windows_companion'].includes(String(req.body?.adapter || ''))
+      ? (String(req.body.adapter) as ComputerAdapterKind)
+      : undefined;
+    const startUrl = typeof req.body?.startUrl === 'string' && req.body.startUrl.trim() ? req.body.startUrl.trim() : undefined;
+    try {
+      const session = await computerEngine.startSession({ task, mode, adapter, startUrl });
+      res.json({ ok: true, session });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/computer/session/pause', (req, res) => {
+    if (!enforceComputerMutationOrigin(req, res)) return;
+    computerEngine.pauseSession(String(req.body?.reason || 'Paused by operator'));
+    res.json({ ok: true, session: computerEngine.getSession() });
+  });
+
+  app.post('/api/computer/session/resume', (req, res) => {
+    if (!enforceComputerMutationOrigin(req, res)) return;
+    computerEngine.resumeSession();
+    res.json({ ok: true, session: computerEngine.getSession() });
+  });
+
+  app.post('/api/computer/session/interrupt', (req, res) => {
+    if (!enforceComputerMutationOrigin(req, res)) return;
+    computerEngine.notifyUserInterrupt(String(req.body?.reason || 'Operator took control'));
+    res.json({ ok: true, session: computerEngine.getSession() });
+  });
+
+  app.post('/api/computer/session/stop', async (req, res) => {
+    if (!enforceComputerMutationOrigin(req, res)) return;
+    const out = await computerEngine.emergencyStop(String(req.body?.reason || 'Emergency Stop triggered'));
+    res.json({ ok: true, released: out.released, session: computerEngine.getSession() });
+  });
+
+  app.post('/api/computer/observe', async (req, res) => {
+    if (!enforceComputerMutationOrigin(req, res)) return;
+    try {
+      const adapter = ['browser', 'screen_observer', 'windows_companion'].includes(String(req.body?.adapter || ''))
+        ? (String(req.body.adapter) as ComputerAdapterKind)
+        : undefined;
+      const obs = await computerEngine.observe({
+        adapter,
+        uploadedDataUrl: typeof req.body?.imageDataUrl === 'string' ? req.body.imageDataUrl : undefined,
+        activeAppName: typeof req.body?.activeAppName === 'string' ? req.body.activeAppName : undefined,
+        windowTitle: typeof req.body?.windowTitle === 'string' ? req.body.windowTitle : undefined,
+        width: req.body?.width ? Number(req.body.width) : undefined,
+        height: req.body?.height ? Number(req.body.height) : undefined,
+        includeScreenshot: req.body?.includeScreenshot !== false,
+      });
+      res.json({ ok: true, observation: obs });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/computer/analyze-frame', async (req, res) => {
+    if (!enforceComputerMutationOrigin(req, res)) return;
+    const imageDataUrl = String(req.body?.imageDataUrl || '');
+    if (!imageDataUrl.startsWith('data:image/')) {
+      res.status(400).json({ error: 'Valid base64 imageDataUrl required' });
+      return;
+    }
+    try {
+      const analysis = await analyzeScreenFrame({
+        policy: computerEngine.getPolicy(),
+        imageDataUrl,
+        prompt: typeof req.body?.prompt === 'string' ? req.body.prompt : undefined,
+      });
+      res.json({ ok: true, analysis });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/computer/command', async (req, res) => {
+    if (!enforceComputerMutationOrigin(req, res)) return;
+    const command = String(req.body?.command || '').trim();
+    if (!command) {
+      res.status(400).json({ error: 'command string is required' });
+      return;
+    }
+    try {
+      const adapter = ['browser', 'screen_observer', 'windows_companion'].includes(String(req.body?.adapter || ''))
+        ? (String(req.body.adapter) as ComputerAdapterKind)
+        : undefined;
+      const out = await computerEngine.runInstantOrCommand(command, adapter);
+      res.json({ ok: out.handled, ...out, session: computerEngine.getSession(), lastObservation: computerEngine.getLastObservation() });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/computer/action', async (req, res) => {
+    if (!enforceComputerMutationOrigin(req, res)) return;
+    const raw = req.body && req.body.action && typeof req.body.action === 'object' ? req.body.action : req.body;
+    try {
+      const adapter = ['browser', 'screen_observer', 'windows_companion'].includes(String(req.body?.adapter || ''))
+        ? (String(req.body.adapter) as ComputerAdapterKind)
+        : undefined;
+      const step = await computerEngine.executeSingleAction(raw, { adapter });
+      res.json({ ok: true, step, session: computerEngine.getSession(), lastObservation: computerEngine.getLastObservation() });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/computer/tasks', (_req, res) => {
+    res.json({ tasks: computerEngine.listTasks() });
+  });
+
+  app.post('/api/computer/tasks', (req, res) => {
+    if (!enforceComputerMutationOrigin(req, res)) return;
+    const desc = String(req.body?.description || '').trim();
+    if (!desc) {
+      res.status(400).json({ error: 'description is required' });
+      return;
+    }
+    res.json({ ok: true, task: computerEngine.addTask(desc) });
+  });
+
+  app.post('/api/computer/tasks/:id/activate', (req, res) => {
+    if (!enforceComputerMutationOrigin(req, res)) return;
+    const task = computerEngine.activateTask(req.params.id);
+    if (!task) { res.status(404).json({ error: 'Task not found' }); return; }
+    res.json({ ok: true, task });
+  });
+
+  app.post('/api/computer/tasks/:id/done', (req, res) => {
+    if (!enforceComputerMutationOrigin(req, res)) return;
+    const task = computerEngine.completeTask(req.params.id, typeof req.body?.summary === 'string' ? req.body.summary : undefined);
+    if (!task) { res.status(404).json({ error: 'Task not found' }); return; }
+    res.json({ ok: true, task });
+  });
+
+  app.delete('/api/computer/tasks/:id', (req, res) => {
+    if (!enforceComputerMutationOrigin(req, res)) return;
+    res.json({ ok: computerEngine.deleteTask(req.params.id) });
+  });
+
+  app.get('/api/computer/notes', (_req, res) => {
+    res.json({ notes: computerEngine.listAppNotes() });
+  });
+
+  app.post('/api/computer/notes', (req, res) => {
+    if (!enforceComputerMutationOrigin(req, res)) return;
+    const appPattern = String(req.body?.appPattern || '').trim();
+    const note = String(req.body?.note || '').trim();
+    if (!appPattern || !note) {
+      res.status(400).json({ error: 'appPattern and note are required' });
+      return;
+    }
+    res.json({ ok: true, note: computerEngine.upsertAppNote({ id: req.body?.id, appPattern, note, enabled: req.body?.enabled }) });
+  });
+
+  app.delete('/api/computer/notes/:id', (req, res) => {
+    if (!enforceComputerMutationOrigin(req, res)) return;
+    res.json({ ok: computerEngine.deleteAppNote(req.params.id) });
+  });
+
+  // Loopback-bound MCP JSON-RPC 2.0 endpoint
+  app.post('/api/computer/mcp', async (req, res) => {
+    const auth = verifyMcpAuth(req.headers.authorization, req.socket.remoteAddress || req.ip);
+    if (!auth.ok) {
+      res.status(auth.status).json({ error: auth.error });
+      return;
+    }
+    const response = await handleMcpJsonRpc(req.body || {});
+    res.json(response);
+  });
+
+  // Windows Native Companion & Desktop App authenticated HTTP bridge
+  app.get('/api/computer/companion/status', (_req, res) => {
+    res.json(windowsCompanionBridge.getStatus());
+  });
+
+  app.post('/api/computer/companion/pair', (req, res) => {
+    if (!enforceComputerMutationOrigin(req, res)) return;
+    const { token, createdAt } = windowsCompanionBridge.generatePairingToken();
+    const proto = req.get('x-forwarded-proto') || req.protocol || 'http';
+    const host = req.get('host') || `localhost:${PORT}`;
+    const serverUrl = `${proto}://${host}`;
+    res.json({
+      ok: true,
+      token,
+      createdAt,
+      serverUrl,
+      launchCommand: `npm run desktop -- --server ${serverUrl} --token ${token}`,
+    });
+  });
+
+  app.delete('/api/computer/companion/pair', (req, res) => {
+    if (!enforceComputerMutationOrigin(req, res)) return;
+    windowsCompanionBridge.revokePairingToken();
+    res.json({ ok: true, status: windowsCompanionBridge.getStatus() });
+  });
+
+  app.post('/api/computer/companion/heartbeat', (req, res) => {
+    if (!windowsCompanionBridge.verifyBearer(req.headers.authorization)) {
+      res.status(401).json({ error: 'Invalid or missing companion Bearer secret' });
+      return;
+    }
+    windowsCompanionBridge.recordHeartbeat(req.body || {}, computerEngine.getPolicy());
+    res.json({ ok: true, commands: windowsCompanionBridge.pollCommands() });
+  });
+
+  app.post('/api/computer/companion/result', (req, res) => {
+    if (!windowsCompanionBridge.verifyBearer(req.headers.authorization)) {
+      res.status(401).json({ error: 'Invalid or missing companion Bearer secret' });
+      return;
+    }
+    const commandId = String(req.body?.commandId || '');
+    if (commandId && req.body?.result) {
+      windowsCompanionBridge.handleCommandResult(commandId, req.body.result as ExecutionResult);
+    }
+    res.json({ ok: true });
+  });
+
+  process.on('exit', () => {
+    void browserAdapter.close();
+  });
+
   // ------------------------------------------------------------------ Vite / Static Serving
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
@@ -2500,6 +2810,10 @@ async function startServer() {
   // ------------------------------------------------------------------ Real-Time Duplex Live Voice & Wispr-Flow Streaming STT WebSockets
   const wss = new WebSocketServer({ noServer: true });
   const sttWss = new WebSocketServer({ noServer: true });
+  const companionWss = new WebSocketServer({ noServer: true });
+  const computerLiveWss = new WebSocketServer({ noServer: true });
+
+  attachComputerLiveServer(computerLiveWss, getAudioAiClient);
 
   httpServer.on('upgrade', (request, socket, head) => {
     const reqUrl = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
@@ -2511,7 +2825,58 @@ async function startServer() {
       sttWss.handleUpgrade(request, socket, head, (ws) => {
         sttWss.emit('connection', ws, request);
       });
+    } else if (reqUrl.pathname === '/api/computer/live') {
+      const origin = request.headers.origin;
+      if (origin && !isAllowedRequestOrigin(origin)) {
+        try {
+          const parsed = new URL(origin);
+          if (!request.headers.host || parsed.host !== request.headers.host) {
+            socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+            socket.destroy();
+            return;
+          }
+        } catch {
+          socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+          socket.destroy();
+          return;
+        }
+      }
+      computerLiveWss.handleUpgrade(request, socket, head, (ws) => {
+        computerLiveWss.emit('connection', ws, request);
+      });
+    } else if (reqUrl.pathname === '/api/computer/companion/ws') {
+      if (!windowsCompanionBridge.verifyBearer(request.headers.authorization)) {
+        socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      companionWss.handleUpgrade(request, socket, head, (ws) => {
+        companionWss.emit('connection', ws, request);
+      });
     }
+  });
+
+  companionWss.on('connection', (ws) => {
+    const detach = windowsCompanionBridge.attachWebSocket((json) => {
+      if (ws.readyState === WebSocket.OPEN) ws.send(json);
+    });
+    ws.on('message', (raw) => {
+      try {
+        const msg = JSON.parse(String(raw)) as { type?: string; commandId?: string; result?: ExecutionResult; payload?: Record<string, unknown> };
+        if (msg.type === 'heartbeat' && msg.payload) {
+          windowsCompanionBridge.recordHeartbeat(msg.payload, computerEngine.getPolicy());
+        } else if (msg.type === 'result' && msg.commandId && msg.result) {
+          windowsCompanionBridge.handleCommandResult(msg.commandId, msg.result);
+        } else if (msg.type === 'emergency_stop') {
+          void computerEngine.emergencyStop('Double-Esc from Windows Native Companion');
+        } else if (msg.type === 'user_interrupt') {
+          computerEngine.notifyUserInterrupt('Pointer/key takeover reported by Windows Companion');
+        }
+      } catch {
+        // ignore malformed packet
+      }
+    });
+    ws.on('close', detach);
   });
 
   sttWss.on('connection', async (clientWs, req) => {

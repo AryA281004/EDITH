@@ -2,6 +2,14 @@ import fs from 'fs';
 import path from 'path';
 import { BUILTIN_APPS, type InstalledApp } from '../lib/appsCatalog';
 import type { RiskTier } from '../lib/edithSafety';
+import {
+  DEFAULT_COMPUTER_POLICY,
+  sanitizeComputerPolicyPatch,
+  type AppNoteItem,
+  type ComputerPolicy,
+  type ComputerTaskItem,
+  type LatencyBreakdown,
+} from '../lib/computerUse';
 import { DEFAULT_INSTANCE_POLICY, type InstancePermissionPolicy } from '../lib/instanceGuard';
 import { VOICE_ENROLL_PHRASES } from '../lib/voicePrint';
 
@@ -92,6 +100,10 @@ export interface EdithState {
   apps: InstalledApp[];
   slackEvents: SlackEventLog[];
   instancePolicy: InstancePermissionPolicy;
+  computerPolicy: ComputerPolicy;
+  computerTasks: ComputerTaskItem[];
+  appNotes: AppNoteItem[];
+  computerLatencies: LatencyBreakdown[];
   telemetry: {
     totalCalls: number;
     lastReplyMs: number;
@@ -177,6 +189,21 @@ function createInitialState(): EdithState {
     apps: BUILTIN_APPS.map((a) => ({ ...a })),
     slackEvents: [],
     instancePolicy: { ...DEFAULT_INSTANCE_POLICY, sessionGrants: [] },
+    computerPolicy: {
+      ...DEFAULT_COMPUTER_POLICY,
+      allowedDomains: [...DEFAULT_COMPUTER_POLICY.allowedDomains],
+      blockedDomains: [...DEFAULT_COMPUTER_POLICY.blockedDomains],
+      allowedApps: [...DEFAULT_COMPUTER_POLICY.allowedApps],
+      excludedApps: [...DEFAULT_COMPUTER_POLICY.excludedApps],
+      plannerSlot: { ...DEFAULT_COMPUTER_POLICY.plannerSlot },
+      decisionSlot: { ...DEFAULT_COMPUTER_POLICY.decisionSlot },
+      sttSlot: { ...DEFAULT_COMPUTER_POLICY.sttSlot },
+      ttsSlot: { ...DEFAULT_COMPUTER_POLICY.ttsSlot },
+      realtimeSlot: { ...DEFAULT_COMPUTER_POLICY.realtimeSlot },
+    },
+    computerTasks: [],
+    appNotes: [],
+    computerLatencies: [],
     telemetry: {
       totalCalls: 0,
       lastReplyMs: 0,
@@ -224,6 +251,14 @@ export function loadState(): EdithState {
               updatedAt: parsed.instancePolicy.updatedAt ?? Date.now(),
             }
           : base.instancePolicy,
+        computerPolicy: parsed.computerPolicy
+          ? sanitizeComputerPolicyPatch(base.computerPolicy, parsed.computerPolicy)
+          : base.computerPolicy,
+        computerTasks: Array.isArray(parsed.computerTasks) ? parsed.computerTasks : base.computerTasks,
+        appNotes: Array.isArray(parsed.appNotes) ? parsed.appNotes : base.appNotes,
+        computerLatencies: Array.isArray(parsed.computerLatencies)
+          ? parsed.computerLatencies.slice(0, 120)
+          : base.computerLatencies,
         telemetry: {
           totalCalls: parsed.telemetry?.totalCalls ?? 0,
           lastReplyMs: parsed.telemetry?.lastReplyMs ?? 0,

@@ -6,12 +6,14 @@ import {
   buildSpotifyAuthorizeUrl,
   clampSeekMs,
   clampVolume,
+  computeProgressPercent,
   formatSpotifyApiError,
   formatTrackDuration,
   mapSpotifyPlaybackState,
   parseSpotifyUriOrUrl,
   parseSpotifyVoiceIntent,
   sanitizeExternalSpotifyUrl,
+  shouldShowSpotifyMiniBar,
   validateSpotifyId,
 } from './spotify';
 
@@ -56,6 +58,16 @@ test('spotify: volume, seek, duration, and external URL sanitization', () => {
 
   assert.equal(formatTrackDuration(0), '0:00');
   assert.equal(formatTrackDuration(185_000), '3:05');
+
+  assert.equal(computeProgressPercent(50_000, 200_000), 25);
+  assert.equal(computeProgressPercent(250_000, 200_000), 100);
+  assert.equal(computeProgressPercent(-100, 200_000), 0);
+  assert.equal(computeProgressPercent(50_000, 0), 0);
+
+  assert.equal(shouldShowSpotifyMiniBar('/dashboard'), true);
+  assert.equal(shouldShowSpotifyMiniBar('/instance'), true);
+  assert.equal(shouldShowSpotifyMiniBar('/spotify'), false);
+  assert.equal(shouldShowSpotifyMiniBar('/spotify/'), false);
 
   assert.equal(sanitizeExternalSpotifyUrl('https://i.scdn.co/image/abc123'), 'https://i.scdn.co/image/abc123');
   assert.equal(sanitizeExternalSpotifyUrl('https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC'), 'https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC');

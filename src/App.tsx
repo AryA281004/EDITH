@@ -1,14 +1,17 @@
 import { useEffect } from 'react';
-import { Navigate, Route, Routes } from 'react-router';
+import { Navigate, Route, Routes, useLocation } from 'react-router';
 import { Toaster } from 'sonner';
 import { CommandPalette } from './components/CommandPalette';
+import { ComputerOverlay } from './components/ComputerOverlay';
 import { WorkspaceLayout } from './components/WorkspaceLayout';
 import { useAppStore } from './lib/store';
 import { AgentsPage } from './pages/AgentsPage';
 import { AppsPage } from './pages/AppsPage';
 import { ChatPage } from './pages/ChatPage';
+import { ComputerUsePage } from './pages/ComputerUsePage';
 import { DashboardPage } from './pages/DashboardPage';
 import { DataSourcesPage } from './pages/DataSourcesPage';
+import { DesktopLauncherPage } from './pages/DesktopLauncherPage';
 import { EdithHudPage } from './pages/EdithHudPage';
 import { InstanceAccessPage } from './pages/InstanceAccessPage';
 import { LogsPage } from './pages/LogsPage';
@@ -18,6 +21,8 @@ import { SlackBotPage } from './pages/SlackBotPage';
 import { SpotifyPage } from './pages/SpotifyPage';
 
 export default function App() {
+  const location = useLocation();
+  const isLauncher = location.pathname === '/launcher';
   const theme = useAppStore((s) => s.settings.theme);
   const commandPaletteOpen = useAppStore((s) => s.commandPaletteOpen);
   const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen);
@@ -53,6 +58,7 @@ export default function App() {
       <Routes>
         <Route path="/" element={<EdithHudPage />} />
         <Route path="/edith" element={<EdithHudPage />} />
+        <Route path="/launcher" element={<DesktopLauncherPage />} />
 
         <Route element={<WorkspaceLayout />}>
           <Route path="/dashboard" element={<DashboardPage />} />
@@ -62,6 +68,7 @@ export default function App() {
           <Route path="/data-sources" element={<DataSourcesPage />} />
           <Route path="/apps" element={<AppsPage />} />
           <Route path="/instance" element={<InstanceAccessPage />} />
+          <Route path="/computer" element={<ComputerUsePage />} />
           <Route path="/spotify" element={<SpotifyPage />} />
           <Route path="/slack" element={<SlackBotPage />} />
           <Route path="/logs" element={<LogsPage />} />
@@ -71,8 +78,9 @@ export default function App() {
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
 
-      {commandPaletteOpen && <CommandPalette />}
-      <Toaster position="bottom-right" richColors theme={theme === 'light' ? 'light' : 'dark'} />
+      {!isLauncher && <ComputerOverlay />}
+      {!isLauncher && commandPaletteOpen && <CommandPalette />}
+      {!isLauncher && <Toaster position="bottom-right" richColors theme={theme === 'light' ? 'light' : 'dark'} />}
     </>
   );
 }

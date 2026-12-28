@@ -26,7 +26,7 @@ export function luhnValid(digits: string): boolean {
 const SECRET_RULES: Array<{ name: string; pattern: RegExp; replacement: string }> = [
   {
     name: 'api_key',
-    pattern: /\b(nvapi-[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|ghp_[0-9A-Za-z]{20,}|xox[baprs]-[0-9A-Za-z-]{12,})\b/g,
+    pattern: /\b(nvapi-[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|ghp_[0-9A-Za-z]{20,}|xox[baprs]-[0-9A-Za-z-]{12,}|AKIA[0-9A-Z]{16})\b/g,
     replacement: '[REDACTED_API_KEY]',
   },
   {

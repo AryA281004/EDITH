@@ -12,6 +12,11 @@ export interface ModelDefinition {
   provider: AiProvider;
   tier: string;
   desc: string;
+  supportsVision?: boolean;
+  supportsJsonSchema?: boolean;
+  supportsTools?: boolean;
+  supportsRealtimeAudio?: boolean;
+  speedTier?: 'instant' | 'fast' | 'balanced' | 'deep';
 }
 
 export const ALL_MODELS: ModelDefinition[] = [
@@ -21,6 +26,21 @@ export const ALL_MODELS: ModelDefinition[] = [
     provider: 'nvidia',
     tier: 'NVIDIA Ultra',
     desc: 'Flagship 550B MoE reasoning model with thinking enabled',
+    supportsVision: false,
+    supportsJsonSchema: true,
+    supportsTools: true,
+    speedTier: 'deep',
+  },
+  {
+    id: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+    label: 'Nemotron 3.5 Super VL 120B',
+    provider: 'nvidia',
+    tier: 'NVIDIA Vision',
+    desc: 'Multimodal vision-language model for desktop & browser screen perception',
+    supportsVision: true,
+    supportsJsonSchema: true,
+    supportsTools: true,
+    speedTier: 'balanced',
   },
   {
     id: 'nvidia/nemotron-3.5-lightning-30b-a3b',
@@ -28,6 +48,10 @@ export const ALL_MODELS: ModelDefinition[] = [
     provider: 'nvidia',
     tier: 'NVIDIA Fast',
     desc: 'Fast NVIDIA NIM reasoning & tool execution (~1.5s)',
+    supportsVision: false,
+    supportsJsonSchema: true,
+    supportsTools: true,
+    speedTier: 'fast',
   },
   {
     id: 'nvidia/nemotron-3.5-bolt-e4b',
@@ -35,6 +59,10 @@ export const ALL_MODELS: ModelDefinition[] = [
     provider: 'nvidia',
     tier: 'NVIDIA Edge',
     desc: 'Compact low-latency NVIDIA model for quick HUD replies',
+    supportsVision: false,
+    supportsJsonSchema: true,
+    supportsTools: true,
+    speedTier: 'instant',
   },
   {
     id: 'gemini-3.5-flash-lite',
@@ -42,6 +70,10 @@ export const ALL_MODELS: ModelDefinition[] = [
     provider: 'gemini',
     tier: 'Gemini Fast',
     desc: 'Sub-second Gemini streaming & Search grounding',
+    supportsVision: true,
+    supportsJsonSchema: true,
+    supportsTools: true,
+    speedTier: 'fast',
   },
   {
     id: 'gemini-4-hydrogen',
@@ -49,6 +81,10 @@ export const ALL_MODELS: ModelDefinition[] = [
     provider: 'gemini',
     tier: 'Gemini Reasoning',
     desc: 'Deeper Gemini reasoning (free-tier daily request cap)',
+    supportsVision: true,
+    supportsJsonSchema: true,
+    supportsTools: true,
+    speedTier: 'deep',
   },
 ];
 
@@ -58,6 +94,54 @@ export function isNvidiaModel(modelId?: string): boolean {
 
 export function isGeminiModel(modelId?: string): boolean {
   return Boolean(modelId && modelId.startsWith('gemini-'));
+}
+
+export function modelSupportsVision(modelId?: string): boolean {
+  if (!modelId) return false;
+  const known = ALL_MODELS.find((m) => m.id === modelId);
+  if (known) return Boolean(known.supportsVision);
+  const lower = modelId.toLowerCase();
+  return (
+    lower.includes('vl') ||
+    lower.includes('vision') ||
+    lower.includes('gpt-4o') ||
+    lower.includes('gpt-4.1') ||
+    lower.includes('gpt-5') ||
+    lower.includes('claude-3') ||
+    lower.includes('claude-4') ||
+    lower.includes('sonnet') ||
+    lower.includes('gemini-') ||
+    lower.includes('llava') ||
+    lower.includes('qwen2.5-vl') ||
+    lower.includes('pixtral')
+  );
+}
+
+/**
+ * Picks a vision-capable model without breaking the existing auto-mode NVIDIA VL preference.
+ */
+export function selectVisionModel(opts: {
+  requestedModel?: string;
+  preferredProvider?: ProviderPreference;
+  hasNvidia: boolean;
+  hasGemini: boolean;
+}): { provider: AiProvider | null; model: string; fallbackUsed: boolean } {
+  const { requestedModel, preferredProvider = 'auto', hasNvidia, hasGemini } = opts;
+  if (requestedModel && modelSupportsVision(requestedModel)) {
+    if (isNvidiaModel(requestedModel) && hasNvidia) {
+      return { provider: 'nvidia', model: requestedModel, fallbackUsed: false };
+    }
+    if (isGeminiModel(requestedModel) && hasGemini) {
+      return { provider: 'gemini', model: requestedModel, fallbackUsed: false };
+    }
+  }
+  return selectProviderAndModel({
+    requestedModel: modelSupportsVision(requestedModel) ? requestedModel : undefined,
+    preferredProvider,
+    hasNvidia,
+    hasGemini,
+    hasImage: true,
+  });
 }
 
 /**

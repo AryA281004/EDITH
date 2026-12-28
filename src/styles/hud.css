@@ -731,7 +731,7 @@
   width: min(326px, 26vw);
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
   overflow-y: auto;
   scrollbar-width: none;
   padding-bottom: 6px;
@@ -743,10 +743,10 @@
 
 .jv-sys .jv-body > div,
 .jv-now .jv-body > div {
-  margin-top: 12px;
+  margin-top: 10px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
 
 .jv-sys dl {

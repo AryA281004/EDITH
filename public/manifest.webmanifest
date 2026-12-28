@@ -1,0 +1,10 @@
+{
+  "name": "E.D.I.T.H.",
+  "short_name": "E.D.I.T.H.",
+  "description": "Tactical neural voice, computer use, and autonomous workspace AI assistant.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0a0d14",
+  "theme_color": "#0a0d14",
+  "orientation": "any"
+}
