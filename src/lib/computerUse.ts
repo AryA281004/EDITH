@@ -35,6 +35,34 @@ export interface ExecutionSpeedProfile {
   dragStepMs: number;
 }
 
+export const MAX_DRIVE_TYPE_CHARS = 1000;
+export const DRIVE_TYPE_MIN_DELAY_MS = 15;
+
+export type ClientErrorCode =
+  | 'stale_target'
+  | 'off_target_window'
+  | 'covered_by_window'
+  | 'system_prompt_in_front'
+  | 'read_only_field'
+  | 'element_disabled'
+  | 'background_focus'
+  | 'secure_field'
+  | 'type_not_delivered'
+  | 'type_too_long';
+
+export const CLIENT_ERROR_CODES: ReadonlySet<ClientErrorCode> = new Set<ClientErrorCode>([
+  'stale_target',
+  'off_target_window',
+  'covered_by_window',
+  'system_prompt_in_front',
+  'read_only_field',
+  'element_disabled',
+  'background_focus',
+  'secure_field',
+  'type_not_delivered',
+  'type_too_long',
+]);
+
 export function resolveExecutionSpeedProfile(speed: ExecutionSpeed = 'normal'): ExecutionSpeedProfile {
   switch (speed) {
     case 'slow':
@@ -42,7 +70,7 @@ export function resolveExecutionSpeedProfile(speed: ExecutionSpeed = 'normal'): 
         speed: 'slow',
         frameIntervalMs: 2000,
         stepDelayMs: 550,
-        typingCharDelayMs: 18,
+        typingCharDelayMs: 22,
         dragSteps: 28,
         dragStepMs: 14,
       };
@@ -51,7 +79,7 @@ export function resolveExecutionSpeedProfile(speed: ExecutionSpeed = 'normal'): 
         speed: 'fast',
         frameIntervalMs: 1000, // Never exceed Live 1 FPS cap
         stepDelayMs: 60,
-        typingCharDelayMs: 1,
+        typingCharDelayMs: DRIVE_TYPE_MIN_DELAY_MS,
         dragSteps: 6,
         dragStepMs: 4,
       };
@@ -61,7 +89,7 @@ export function resolveExecutionSpeedProfile(speed: ExecutionSpeed = 'normal'): 
         speed: 'normal',
         frameIntervalMs: 1100,
         stepDelayMs: 220,
-        typingCharDelayMs: 6,
+        typingCharDelayMs: DRIVE_TYPE_MIN_DELAY_MS,
         dragSteps: 14,
         dragStepMs: 8,
       };
@@ -377,6 +405,8 @@ export interface ComputerActionRequest {
   rawCommand?: string;
   /** Numeric element handle (#N) for click_element, focus_element, type_element. */
   elementIndex?: number;
+  /** Optional named UI target label to resolve against UIA/DOM handles before falling back to x,y. */
+  targetLabel?: string;
   selector?: string;
   x?: number;
   y?: number;
@@ -602,6 +632,7 @@ export interface ComputerStepRecord {
     simulated?: boolean;
     adapter: ComputerAdapterKind;
     message: string;
+    errorCode?: string;
     data?: Record<string, unknown>;
     durationMs: number;
   };
@@ -1078,8 +1109,13 @@ export function validateComputerAction(
     req.selector = sel;
   }
 
-  if ((action === 'click_element' || action === 'focus_element' || action === 'type_element') && !req.elementIndex && !req.selector) {
-    return { ok: false, error: `${action} requires elementIndex (#N) or selector.` };
+  if (obj.targetLabel !== undefined) {
+    const tl = String(obj.targetLabel).trim().slice(0, 120);
+    if (tl) req.targetLabel = tl;
+  }
+
+  if ((action === 'click_element' || action === 'focus_element' || action === 'type_element') && !req.elementIndex && !req.selector && !req.targetLabel) {
+    return { ok: false, error: `${action} requires elementIndex (#N), selector, or targetLabel.` };
   }
 
   const checkCoord = (v: unknown, name: string): number | null => {
@@ -1801,6 +1837,182 @@ export function detectStuckActionLoop(
     signature: sharedSig ?? undefined,
     reason: `Paused: "${label}" repeated ${cap} times without observable screen progress.`,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Freefall-Parity Recovery Hints & State-Based Done Guards
+// Derived from Freefall (https://github.com/walidboulanouar/freefall), MIT License.
+// ---------------------------------------------------------------------------
+
+export function buildRecoveryHint(opts: {
+  action: string;
+  errorCode?: string | null;
+  repeats?: number;
+  reason?: string;
+}): string {
+  const code = String(opts.errorCode || '').trim().toLowerCase();
+  if (code === 'stale_target') {
+    return 'Target element went stale. Re-observe to refresh #N handles and pick the updated control.';
+  }
+  if (code === 'off_target_window') {
+    return 'Target window is not in the foreground. Focus the intended window first before acting.';
+  }
+  if (code === 'covered_by_window') {
+    return 'Another window is covering the target. Focus the target app or clear the covering window first.';
+  }
+  if (code === 'system_prompt_in_front') {
+    return 'A system security or UAC prompt is in front. Stop and ask the operator to handle it.';
+  }
+  if (code === 'read_only_field') {
+    return 'That field is read-only. Pick an editable input control instead of retrying.';
+  }
+  if (code === 'element_disabled') {
+    return 'That control is disabled. Check prerequisite fields or selection first.';
+  }
+  if (code === 'background_focus') {
+    return 'Background focus failed or another acting lock is held. Focus the window or try Drive mode.';
+  }
+  if (code === 'secure_field') {
+    return 'Password/credential fields are strictly blocked. Ask the operator to enter it directly.';
+  }
+  if (code === 'type_too_long') {
+    return `Text exceeded the ${MAX_DRIVE_TYPE_CHARS}-character single-type cap. Split it into smaller chunks.`;
+  }
+  if (code === 'type_not_delivered') {
+    return 'Typed text did not appear in the target field. Confirm focus inside an editable input before retrying.';
+  }
+  const detail = opts.reason ? ` (${opts.reason})` : '';
+  const repeats = opts.repeats ?? 1;
+  if (repeats >= 2) {
+    return `Action "${opts.action}" failed ${repeats} times without screen progress${detail}. Choose a different control, scroll, or focus strategy.`;
+  }
+  return `Action "${opts.action}" did not produce a verified change${detail}. Replan from the fresh screen.`;
+}
+
+export function evaluateDoneStateGuard(opts: {
+  task: string;
+  observation?: ScreenObservation | null;
+  recentActions?: ReadonlyArray<{ action?: string; text?: string }>;
+}): { allowed: boolean; code?: string; reason: string } {
+  const task = String(opts.task || '').trim();
+  const tLow = task.toLowerCase();
+  const obs = opts.observation;
+  if (!obs) return { allowed: true, reason: 'No observation available.' };
+
+  const appLow = String(obs.activeApp?.appName || '').toLowerCase();
+  const titleLow = String(obs.title || obs.activeApp?.windowTitle || '').toLowerCase();
+  const elements = obs.elements || [];
+  const elText = elements
+    .map((e) => `${e.role || ''} ${e.name || ''} ${e.label || ''} ${e.value || ''}`)
+    .join(' ');
+  const allText = `${obs.title || ''} ${obs.visibleText || ''} ${elText}`;
+  const allLow = allText.toLowerCase();
+
+  // 1. Timer duration mismatch
+  const timerMatch = /(?:\b(\d{1,3})\s*(min(?:ute)?s?|sec(?:ond)?s?|h(?:ou)?rs?)\b.*\btimer\b|\btimer\b.*?\b(\d{1,3})\s*(min(?:ute)?s?|sec(?:ond)?s?|h(?:ou)?rs?)\b)/i.exec(task);
+  if (timerMatch && /(clock|timer|alarm)/.test(`${appLow} ${titleLow}`)) {
+    const n = Number(timerMatch[1] || timerMatch[3]);
+    const unit = (timerMatch[2] || timerMatch[4]).toLowerCase();
+    const reqSec = unit.startsWith('h') ? n * 3600 : unit.startsWith('m') ? n * 60 : n;
+    const times: number[] = [];
+    const mmss = /\b(\d{1,2}):(\d{2})(?::(\d{2}))?\b/g;
+    let m: RegExpExecArray | null;
+    while ((m = mmss.exec(allText)) !== null) {
+      if (m[3] !== undefined) times.push(Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]));
+      else times.push(Number(m[1]) * 60 + Number(m[2]));
+    }
+    if (times.length > 0) {
+      const valid = times.some((s) => s > 0 && s <= reqSec + 5 && (Math.abs(s - reqSec) <= 15 || s < reqSec));
+      if (!valid) {
+        return {
+          allowed: false,
+          code: 'timer_mismatch',
+          reason: `Timer display does not match the requested ${reqSec}s timer yet.`,
+        };
+      }
+    }
+  }
+
+  // 2. Settings left on search-results screen without opening the toggle pane
+  if (
+    (tLow.includes('setting') || appLow.includes('systemsettings')) &&
+    /(turn on|turn off|enable|disable|toggle|set |change )/.test(tLow) &&
+    allLow.includes('search results') &&
+    !elements.some((e) => ['switch', 'toggle', 'checkbox', 'radiobutton'].includes((e.role || '').toLowerCase()))
+  ) {
+    return {
+      allowed: false,
+      code: 'settings_search_only',
+      reason: 'Settings is still on search results rather than the target toggle pane.',
+    };
+  }
+
+  // 3. Reminders still at 0 scheduled
+  if (/(remind|reminder)/.test(tLow) && (allLow.includes('0 scheduled') || allLow.includes('no reminders'))) {
+    return {
+      allowed: false,
+      code: 'reminder_count_zero',
+      reason: 'Reminders still shows 0 scheduled items.',
+    };
+  }
+
+  // 4. Calendar creation popover still open
+  if (/(calendar|event|meeting|schedule)/.test(tLow) && /(add|create|schedule|book)/.test(tLow)) {
+    const hasSave = elements.some(
+      (e) =>
+        (e.role || '').toLowerCase() === 'button' &&
+        /\b(save event|create event|save)\b/i.test(e.label || e.name || ''),
+    );
+    const hasTitle = elements.some(
+      (e) =>
+        ['edit', 'textbox'].includes((e.role || '').toLowerCase()) &&
+        /\b(event title|new event|add title)\b/i.test(e.label || e.name || ''),
+    );
+    if (hasSave && hasTitle) {
+      return {
+        allowed: false,
+        code: 'calendar_popover_open',
+        reason: 'Calendar event popover is still open — save/confirm the event before finishing.',
+      };
+    }
+  }
+
+  // 5. Glued typed text (e.g., "0.01.0")
+  const gluedRe = /\b\d+\.\d+\.\d+\b/;
+  for (const act of opts.recentActions || []) {
+    const typed = String(act.text || '');
+    if (typed && typed.includes('.')) {
+      const badEl = elements.find((e) => {
+        const val = String(e.value || e.name || '');
+        return gluedRe.test(val) && !gluedRe.test(typed);
+      });
+      if (badEl) {
+        return {
+          allowed: false,
+          code: 'glued_typed_text',
+          reason: `Field value "${String(badEl.value || badEl.name || '').slice(0, 40)}" looks glued instead of "${typed.slice(0, 40)}".`,
+        };
+      }
+    }
+  }
+
+  // 6. Reply body typed into `Re:` / `Fwd:` Subject line
+  if (/(reply|email|mail|respond)/.test(tLow)) {
+    const badSubject = elements.find((e) => {
+      const label = String(e.label || e.name || '').toLowerCase();
+      const val = String(e.value || '');
+      return label.includes('subject') && /^\s*(re|fwd|fw)\s*:/i.test(val) && val.length > 85;
+    });
+    if (badSubject) {
+      return {
+        allowed: false,
+        code: 'reply_in_subject',
+        reason: 'Reply body appears to have been typed into the email Subject field.',
+      };
+    }
+  }
+
+  return { allowed: true, reason: 'State checks passed.' };
 }
 
 // ---------------------------------------------------------------------------

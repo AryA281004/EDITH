@@ -40,6 +40,7 @@ export interface ExecutionResult {
   simulated?: boolean;
   adapter: ComputerAdapterKind;
   message: string;
+  errorCode?: string;
   data?: Record<string, unknown>;
   durationMs: number;
 }

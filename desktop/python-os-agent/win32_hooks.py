@@ -6,7 +6,12 @@ import threading
 import time
 from typing import Callable, Optional
 
-from protocol import HoldToTalkTracker, is_extended_virtual_key
+from protocol import (
+    EDITH_EVENT_TAG,
+    HoldToTalkTracker,
+    is_extended_virtual_key,
+    is_self_injected_event,
+)
 
 _DRIVE_ACTIVE = False
 _USER_INTERRUPTED = threading.Event()
@@ -173,6 +178,16 @@ if sys.platform == "win32":
     user32.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
     user32.SendInput.restype = wintypes.UINT
 
+    user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+    user32.GetAsyncKeyState.restype = ctypes.c_short
+
+    def any_modifier_held() -> bool:
+        """Return True if the user is physically holding Ctrl, Alt, Shift, or Win."""
+        for vk in (0x10, 0x11, 0x12, 0x5B, 0x5C, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5):
+            if user32.GetAsyncKeyState(vk) & 0x8000:
+                return True
+        return False
+
     def _send_inputs(items: list[INPUT]) -> bool:
         if not items:
             return True
@@ -186,14 +201,26 @@ if sys.platform == "win32":
             flags |= KEYEVENTF_EXTENDEDKEY
         inp = INPUT(
             type=INPUT_KEYBOARD,
-            ki=KEYBDINPUT(wVk=vk & 0xFFFF, wScan=0, dwFlags=flags, time=0, dwExtraInfo=0),
+            ki=KEYBDINPUT(
+                wVk=vk & 0xFFFF,
+                wScan=0,
+                dwFlags=flags,
+                time=0,
+                dwExtraInfo=EDITH_EVENT_TAG,
+            ),
         )
         return _send_inputs([inp])
 
     def send_unicode_code_unit(code_unit: int) -> bool:
         down = INPUT(
             type=INPUT_KEYBOARD,
-            ki=KEYBDINPUT(wVk=0, wScan=code_unit & 0xFFFF, dwFlags=KEYEVENTF_UNICODE, time=0, dwExtraInfo=0),
+            ki=KEYBDINPUT(
+                wVk=0,
+                wScan=code_unit & 0xFFFF,
+                dwFlags=KEYEVENTF_UNICODE,
+                time=0,
+                dwExtraInfo=EDITH_EVENT_TAG,
+            ),
         )
         up = INPUT(
             type=INPUT_KEYBOARD,
@@ -202,7 +229,7 @@ if sys.platform == "win32":
                 wScan=code_unit & 0xFFFF,
                 dwFlags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
                 time=0,
-                dwExtraInfo=0,
+                dwExtraInfo=EDITH_EVENT_TAG,
             ),
         )
         return _send_inputs([down, up])
@@ -216,7 +243,7 @@ if sys.platform == "win32":
                 mouseData=mouse_data & 0xFFFFFFFF,
                 dwFlags=flags,
                 time=0,
-                dwExtraInfo=0,
+                dwExtraInfo=EDITH_EVENT_TAG,
             ),
         )
         return _send_inputs([inp])
@@ -238,7 +265,9 @@ if sys.platform == "win32":
                 try:
                     if code >= 0 and lparam:
                         info = ctypes.cast(lparam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
-                        injected = (info.flags & LLKHF_INJECTED) != 0
+                        injected = is_self_injected_event(
+                            info.flags, LLKHF_INJECTED, info.dwExtraInfo
+                        )
                         is_down = wparam in (WM_KEYDOWN, WM_SYSKEYDOWN)
                         is_up = wparam in (WM_KEYUP, WM_SYSKEYUP)
                         if not injected and (is_down or is_up):
@@ -302,7 +331,9 @@ if sys.platform == "win32":
                             WM_MOUSEWHEEL,
                         ):
                             info = ctypes.cast(lparam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
-                            injected = (info.flags & LLMHF_INJECTED) != 0
+                            injected = is_self_injected_event(
+                                info.flags, LLMHF_INJECTED, info.dwExtraInfo
+                            )
                             now = _now_ms()
                             self_move = (
                                 wparam == WM_MOUSEMOVE
@@ -348,6 +379,9 @@ if sys.platform == "win32":
         return t
 
 else:  # pragma: no cover
+
+    def any_modifier_held() -> bool:
+        return False
 
     def send_key_vk(vk: int, up: bool = False) -> None:
         return None

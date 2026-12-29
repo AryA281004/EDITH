@@ -13,11 +13,22 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
+from acting import ActingLockBusyError, exclusive_acting_lock
+from focus_win import run_box_front, transient_front
+from permission_prompts import detect_prompt_guard
+from safety.gate import SafetyGate
+from privacy import (
+    compute_visible_vault_rects,
+    is_password_manager_window,
+    paint_blackout_rects_bgra,
+)
 from protocol import (
     BLOCKED_DIR_NAMES,
+    DRIVE_TYPE_MIN_DELAY_MS,
     READ_ONLY_OS_ACTIONS,
     base64_encode,
     build_detected_element,
+    check_drive_type_length,
     clamp_volume_percent,
     compute_snap_rect,
     fnv1a_64_hex,
@@ -33,12 +44,14 @@ from protocol import (
     parse_hotkey_vks,
     redact_sensitive_text,
     resolve_allowlisted_app,
+    resolve_drive_char_delay_ms,
     resolve_screen_point,
     resolve_scroll_deltas,
     resolve_volume_level,
     sanitize_shortcut_name,
     should_clear_user_interrupt,
     speed_profile,
+    typed_text_log_summary,
 )
 from win32_hooks import (
     MOUSEEVENTF_HWHEEL,
@@ -49,6 +62,7 @@ from win32_hooks import (
     MOUSEEVENTF_RIGHTDOWN,
     MOUSEEVENTF_RIGHTUP,
     MOUSEEVENTF_WHEEL,
+    any_modifier_held,
     clear_user_interrupt,
     emergency_release_modifiers,
     interruptible_sleep_ms,
@@ -60,6 +74,14 @@ from win32_hooks import (
     set_drive_monitoring,
     set_user_interrupt,
 )
+
+
+class ClientActionError(RuntimeError):
+    """Typed OS-agent failure carrying a Freefall-style client errorCode."""
+
+    def __init__(self, message: str, error_code: Optional[str] = None) -> None:
+        super().__init__(message)
+        self.error_code = error_code
 
 try:
     from PIL import Image, ImageDraw  # type: ignore
@@ -98,6 +120,12 @@ DIB_RGB_COLORS = 0
 SRCCOPY = 0x00CC0020
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 MONITORINFOF_PRIMARY = 1
+GWL_STYLE = -16
+GWL_EXSTYLE = -20
+WS_EX_LAYERED = 0x00080000
+ES_PASSWORD = 0x0020
+LWA_ALPHA = 0x00000002
+DWMWA_CLOAKED = 14
 
 INTERACTIVE_UIA_TYPES = {
     "ButtonControl",
@@ -243,6 +271,33 @@ user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
 user32.ReleaseDC.restype = ctypes.c_int
 user32.LockWorkStation.argtypes = []
 user32.LockWorkStation.restype = wintypes.BOOL
+user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.GetWindowLongW.restype = wintypes.LONG
+user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+user32.GetClassNameW.restype = ctypes.c_int
+user32.FindWindowExW.argtypes = [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
+user32.FindWindowExW.restype = wintypes.HWND
+try:
+    user32.GetLayeredWindowAttributes.argtypes = [
+        wintypes.HWND,
+        ctypes.POINTER(wintypes.DWORD),
+        ctypes.POINTER(ctypes.c_ubyte),
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    user32.GetLayeredWindowAttributes.restype = wintypes.BOOL
+except Exception:
+    pass
+try:
+    _dwmapi = ctypes.WinDLL("dwmapi", use_last_error=True)
+    _dwmapi.DwmGetWindowAttribute.argtypes = [
+        wintypes.HWND,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+    ]
+    _dwmapi.DwmGetWindowAttribute.restype = ctypes.c_long
+except Exception:
+    _dwmapi = None
 
 ENUM_WINDOWS_PROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, ctypes.c_ssize_t)
 MONITOR_ENUM_PROC = ctypes.WINFUNCTYPE(
@@ -436,6 +491,71 @@ def _enumerate_monitors() -> list[dict[str, Any]]:
     return monitors
 
 
+def _window_class_name(hwnd: Any) -> str:
+    if not hwnd:
+        return ""
+    try:
+        buf = ctypes.create_unicode_buffer(256)
+        n = int(user32.GetClassNameW(hwnd, buf, 256))
+        return buf.value[:n] if n > 0 else ""
+    except Exception:
+        return ""
+
+
+def _resolve_uwp_core_window(hwnd: int) -> int:
+    """Resolve UWP ApplicationFrameWindow host hwnd to its inner CoreWindow child when present."""
+    if not hwnd:
+        return 0
+    try:
+        if _window_class_name(hwnd) == "ApplicationFrameWindow":
+            child = user32.FindWindowExW(hwnd, None, "Windows.UI.Core.CoreWindow", None)
+            if child:
+                return int(child)
+    except Exception:
+        pass
+    return int(hwnd)
+
+
+def _hwnd_has_es_password(hwnd: Any) -> bool:
+    """Return True if a Win32 Edit control carries the ES_PASSWORD style bit."""
+    if not hwnd:
+        return False
+    try:
+        style = int(user32.GetWindowLongW(hwnd, GWL_STYLE))
+        return bool(style & ES_PASSWORD)
+    except Exception:
+        return False
+
+
+def _window_privacy_flags(hwnd: Any) -> tuple[bool, bool, int]:
+    """Return (cloaked, layered, alpha) for z-order occlusion checks."""
+    cloaked = False
+    if _dwmapi is not None:
+        try:
+            val = wintypes.DWORD(0)
+            hr = _dwmapi.DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, ctypes.byref(val), ctypes.sizeof(val))
+            cloaked = hr == 0 and bool(val.value)
+        except Exception:
+            pass
+    layered = False
+    alpha = 255
+    try:
+        ex_style = int(user32.GetWindowLongW(hwnd, GWL_EXSTYLE))
+        if ex_style & WS_EX_LAYERED:
+            layered = True
+            cr = wintypes.DWORD(0)
+            b_alpha = ctypes.c_ubyte(255)
+            flags = wintypes.DWORD(0)
+            if user32.GetLayeredWindowAttributes(hwnd, ctypes.byref(cr), ctypes.byref(b_alpha), ctypes.byref(flags)):
+                if flags.value & LWA_ALPHA:
+                    alpha = int(b_alpha.value)
+                    if alpha >= 255:
+                        layered = False
+    except Exception:
+        pass
+    return cloaked, layered, alpha
+
+
 def _enumerate_windows(extra_excluded: tuple[str, ...] = ()) -> list[dict[str, Any]]:
     windows: list[dict[str, Any]] = []
 
@@ -455,7 +575,10 @@ def _enumerate_windows(extra_excluded: tuple[str, ...] = ()) -> list[dict[str, A
         pid = wintypes.DWORD(0)
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         app_name = _process_name_from_pid(int(pid.value)) or "window"
-        excluded = is_excluded_app(app_name, extra_excluded)
+        excluded = is_excluded_app(app_name, extra_excluded) or is_password_manager_window(
+            app_name, title, extra_excluded=extra_excluded
+        )
+        cloaked, layered, alpha = _window_privacy_flags(hwnd)
         windows.append(
             {
                 "hwnd": int(hwnd) if hwnd else 0,
@@ -465,6 +588,9 @@ def _enumerate_windows(extra_excluded: tuple[str, ...] = ()) -> list[dict[str, A
                 "box": {"x": int(rect.left), "y": int(rect.top), "w": w, "h": h},
                 "minimized": bool(user32.IsIconic(hwnd)),
                 "maximized": bool(user32.IsZoomed(hwnd)),
+                "cloaked": cloaked,
+                "layered": layered,
+                "alpha": alpha,
                 "excluded": excluded,
             }
         )
@@ -485,18 +611,38 @@ def _click_left() -> None:
     send_mouse_flags(MOUSEEVENTF_LEFTUP, 0)
 
 
-def _type_unicode_str(text: str, char_delay_ms: int) -> bool:
+def _type_unicode_str(
+    text: str,
+    char_delay_ms: int,
+    *,
+    expected_hwnd: Optional[int] = None,
+) -> tuple[bool, Optional[str], str]:
+    """
+    Pace Unicode typing char-by-char (floor 15 ms in Drive mode) with pre-char abort on:
+      - operator interrupt
+      - foreground window focus drift
+      - physical modifier hold (Ctrl/Alt/Shift/Win)
+    """
     if not text:
-        return True
+        return (True, None, "")
+    delay = max(DRIVE_TYPE_MIN_DELAY_MS, int(char_delay_ms or 0))
+    initial_hwnd = int(expected_hwnd) if expected_hwnd is not None else int(user32.GetForegroundWindow() or 0)
     encoded = text.encode("utf-16-le")
     for idx in range(0, len(encoded), 2):
         if is_user_interrupted():
-            return False
+            return (False, None, "Aborted typing: operator took physical control.")
+        if any_modifier_held():
+            return (False, "off_target_window", "Aborted typing: operator held a modifier key.")
+        if initial_hwnd and int(user32.GetForegroundWindow() or 0) != initial_hwnd:
+            return (False, "off_target_window", "Aborted typing: foreground window changed mid-type.")
         code_unit = int.from_bytes(encoded[idx : idx + 2], "little")
-        send_unicode_code_unit(code_unit)
-        if char_delay_ms > 0 and not interruptible_sleep_ms(char_delay_ms):
-            return False
-    return not is_user_interrupted()
+        if not send_unicode_code_unit(code_unit):
+            return (False, "type_not_delivered", "SendInput did not deliver typed character.")
+        if delay > 0 and not interruptible_sleep_ms(delay):
+            return (False, None, "Aborted typing: operator took physical control.")
+    if is_user_interrupted():
+        return (False, None, "Aborted typing: operator took physical control.")
+    return (True, None, "")
 
 
 def _shell_execute_open(target: str) -> None:
@@ -1024,9 +1170,9 @@ class WindowsOsEngine:
             }
 
         elements, _ = self._scan_uia_elements(active, cap_x, cap_y, cap_w, cap_h)
-        excluded_rects = [
-            w["box"] for w in windows if w.get("excluded") and not w.get("minimized")
-        ]
+        excluded_rects = compute_visible_vault_rects(
+            windows, extra_excluded=self._extra_excluded
+        )
         if payload.get("excludePasswordFields", True):
             for el in elements:
                 if el.get("isPassword") and isinstance(el.get("box"), dict):
@@ -1133,7 +1279,19 @@ class WindowsOsEngine:
         if lines == 0:
             return (None, False, None)
 
-        raw_bytes = bytes(bgra)
+        raw_ba = bytearray(bytes(bgra))
+        if excluded_rects:
+            # Paint vault/password blackout directly into raw pixels BEFORE hashing/resize/JPEG encode.
+            paint_blackout_rects_bgra(
+                raw_ba,
+                src_w,
+                src_h,
+                excluded_rects,
+                origin_x=src_x,
+                origin_y=src_y,
+                fill=(12, 16, 24),
+            )
+        raw_bytes = bytes(raw_ba)
         frame_hash = fnv1a_64_hex(raw_bytes)
         with self._lock:
             changed = self._last_frame_hash != frame_hash
@@ -1149,18 +1307,6 @@ class WindowsOsEngine:
             if dst_w != src_w or dst_h != src_h:
                 resample = getattr(getattr(Image, "Resampling", Image), "BILINEAR")
                 img = img.resize((dst_w, dst_h), resample)
-
-            if excluded_rects and ImageDraw is not None:
-                draw = ImageDraw.Draw(img)
-                sx_scale = dst_w / float(src_w)
-                sy_scale = dst_h / float(src_h)
-                for r in excluded_rects:
-                    rx1 = max(0, int((r["x"] - src_x) * sx_scale))
-                    ry1 = max(0, int((r["y"] - src_y) * sy_scale))
-                    rx2 = min(dst_w, int((r["x"] + r["w"] - src_x) * sx_scale))
-                    ry2 = min(dst_h, int((r["y"] + r["h"] - src_y) * sy_scale))
-                    if rx2 > rx1 and ry2 > ry1:
-                        draw.rectangle([rx1, ry1, rx2, ry2], fill=(12, 16, 24))
 
             out_buf = io.BytesIO()
             img.save(out_buf, format="JPEG", quality=74)
@@ -1202,7 +1348,8 @@ class WindowsOsEngine:
             return elements, raw_controls
 
         try:
-            root = auto.ControlFromHandle(hwnd) if hwnd else auto.GetForegroundControl()
+            target_hwnd = _resolve_uwp_core_window(hwnd) if hwnd else 0
+            root = auto.ControlFromHandle(target_hwnd) if target_hwnd else auto.GetForegroundControl()
             if not root:
                 return elements, raw_controls
 
@@ -1228,6 +1375,13 @@ class WindowsOsEngine:
                                 is_pwd = bool(ctrl.IsPassword)
                             except Exception:
                                 pass
+                            if not is_pwd and ctype == "EditControl":
+                                try:
+                                    nhwnd = int(getattr(ctrl, "NativeWindowHandle", 0) or 0)
+                                    if nhwnd and _hwnd_has_es_password(nhwnd):
+                                        is_pwd = True
+                                except Exception:
+                                    pass
                             enabled = True
                             try:
                                 enabled = bool(ctrl.IsEnabled)
@@ -1305,7 +1459,14 @@ class WindowsOsEngine:
             return False
         try:
             focused = auto.GetFocusedControl()
-            return bool(focused and getattr(focused, "IsPassword", False))
+            if not focused:
+                return False
+            if bool(getattr(focused, "IsPassword", False)):
+                return True
+            nhwnd = int(getattr(focused, "NativeWindowHandle", 0) or 0)
+            if nhwnd and _hwnd_has_es_password(nhwnd):
+                return True
+            return False
         except Exception:
             return False
 
@@ -1628,19 +1789,55 @@ class WindowsOsEngine:
         self, ctrl: Any, act: str, text: str, meta: dict[str, Any]
     ) -> str:
         if act in ("click", "click_element"):
+            for getter_name, method_name, verb in (
+                ("GetInvokePattern", "Invoke", "invoked"),
+                ("GetTogglePattern", "Toggle", "toggled"),
+                ("GetSelectionItemPattern", "Select", "selected"),
+                ("GetExpandCollapsePattern", "Expand", "expanded"),
+            ):
+                try:
+                    getter = getattr(ctrl, getter_name, None)
+                    pat = getter() if callable(getter) else None
+                    if pat:
+                        if getter_name == "GetExpandCollapsePattern":
+                            state = getattr(pat, "ExpandCollapseState", None)
+                            # 1 == Expanded in UIA ExpandCollapseState enum
+                            if state == 1 and hasattr(pat, "Collapse"):
+                                pat.Collapse()
+                                return f"Background collapsed {meta['handle']} ({meta['label']})"
+                        fn = getattr(pat, method_name, None)
+                        if callable(fn):
+                            fn()
+                            return f"Background {verb} {meta['handle']} ({meta['label']})"
+                except Exception:
+                    pass
             try:
-                inv = ctrl.GetInvokePattern()
-                if inv:
-                    inv.Invoke()
-                    return f"Background invoked {meta['handle']} ({meta['label']})"
+                legacy = ctrl.GetLegacyIAccessiblePattern()
+                if legacy and hasattr(legacy, "DoDefaultAction"):
+                    legacy.DoDefaultAction()
+                    return f"Background default-action {meta['handle']} ({meta['label']})"
             except Exception:
                 pass
         elif act in ("type", "type_element"):
+            ok_len, len_err = check_drive_type_length(text)
+            if not ok_len:
+                raise ClientActionError(len_err or "Text too long.", "type_too_long")
             try:
                 vp = ctrl.GetValuePattern()
                 if vp:
+                    if getattr(vp, "IsReadOnly", False):
+                        raise ClientActionError(
+                            f"Element {meta['handle']} is read-only.",
+                            "read_only_field",
+                        )
                     vp.SetValue(text)
-                    return f"Background set value on {meta['handle']}"
+                    return f"Background set value on {meta['handle']} ({typed_text_log_summary(text)})"
+            except ClientActionError:
+                raise
+            except Exception:
+                pass
+            try:
+                ctrl.SetFocus()
             except Exception:
                 pass
 
@@ -1650,7 +1847,10 @@ class WindowsOsEngine:
         _move_cursor(cx, cy)
         _click_left()
         if act in ("type", "type_element"):
-            _type_unicode_str(text, 4)
+            ok_type, err_code, reason = _type_unicode_str(text, DRIVE_TYPE_MIN_DELAY_MS)
+            if not ok_type:
+                raise ClientActionError(reason, err_code)
+            return f"Typed {typed_text_log_summary(text)} into {meta['handle']}"
         return f"Interacted with {meta['handle']} ({meta['label']})"
 
     def execute_action(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1660,6 +1860,7 @@ class WindowsOsEngine:
         if isinstance(payload.get("mode"), str):
             set_drive_monitoring(payload["mode"] == "drive")
         char_delay_ms, drag_steps, drag_step_ms = speed_profile(payload.get("speed"))
+        char_delay_ms = max(resolve_drive_char_delay_ms(payload.get("speed")), char_delay_ms)
 
         act = str(payload.get("action") or "")
         if act not in READ_ONLY_OS_ACTIONS:
@@ -1672,6 +1873,33 @@ class WindowsOsEngine:
                 "data": {"interrupted": True},
                 "durationUs": max(1, (time.perf_counter_ns() - t0) // 1000),
             }
+        if act not in READ_ONLY_OS_ACTIONS:
+            try:
+                with exclusive_acting_lock(non_blocking=True):
+                    return self._execute_action_locked(
+                        payload, act, t0, char_delay_ms, drag_steps, drag_step_ms
+                    )
+            except ActingLockBusyError as exc:
+                return {
+                    "ok": False,
+                    "engine": ENGINE_NAME,
+                    "errorCode": "background_focus",
+                    "message": str(exc),
+                    "durationUs": max(1, (time.perf_counter_ns() - t0) // 1000),
+                }
+        return self._execute_action_locked(
+            payload, act, t0, char_delay_ms, drag_steps, drag_step_ms
+        )
+
+    def _execute_action_locked(
+        self,
+        payload: dict[str, Any],
+        act: str,
+        t0: int,
+        char_delay_ms: int,
+        drag_steps: int,
+        drag_step_ms: int,
+    ) -> dict[str, Any]:
         active = self.active_window_info()
 
         if act == "list_windows":
@@ -1764,9 +1992,45 @@ class WindowsOsEngine:
             return {
                 "ok": False,
                 "engine": ENGINE_NAME,
+                "errorCode": "secure_field",
                 "message": f"Blocked action inside excluded app {active['appName']}.",
                 "durationUs": max(1, (time.perf_counter_ns() - t0) // 1000),
             }
+
+        if act not in READ_ONLY_OS_ACTIONS and act not in ("focus_window", "minimize_window", "media_key", "set_volume"):
+            prompt_hit = detect_prompt_guard(
+                str(active.get("appName") or ""),
+                str(active.get("windowTitle") or ""),
+                control_name=str(payload.get("targetLabel") or ""),
+                user_task=str(payload.get("userTask") or ""),
+            )
+            if prompt_hit is not None:
+                return {
+                    "ok": False,
+                    "engine": ENGINE_NAME,
+                    "errorCode": prompt_hit["errorCode"],
+                    "message": prompt_hit["reason"],
+                    "data": {"promptKind": prompt_hit["kind"]},
+                    "durationUs": max(1, (time.perf_counter_ns() - t0) // 1000),
+                }
+            gate_hit = SafetyGate().evaluate(
+                action=str(act),
+                task=str(payload.get("userTask") or ""),
+                app=str(active.get("appName") or ""),
+                target_label=str(payload.get("targetLabel") or ""),
+                text=str(payload.get("text") or ""),
+                keys=tuple(payload.get("keys") or ()),
+                element=payload.get("element") if isinstance(payload.get("element"), dict) else None,
+                screen_text=str(active.get("windowTitle") or ""),
+            )
+            if gate_hit.decision == "block":
+                return {
+                    "ok": False,
+                    "engine": ENGINE_NAME,
+                    "errorCode": gate_hit.code,
+                    "message": gate_hit.reason,
+                    "durationUs": max(1, (time.perf_counter_ns() - t0) // 1000),
+                }
 
         bg_mode = payload.get("mode") == "background"
         cap_x, cap_y, cap_w, cap_h = self._capture_bounds
@@ -1867,20 +2131,28 @@ class WindowsOsEngine:
                     None,
                 )
                 if match_idx is None:
-                    raise RuntimeError(
-                        f"Element {handle} is no longer present on desktop."
+                    raise ClientActionError(
+                        f"Element {handle} is no longer present on desktop.",
+                        "stale_target",
                     )
                 meta = elems[match_idx]
                 if meta["isPassword"]:
-                    raise RuntimeError(
-                        "Password field interaction blocked for security."
+                    raise ClientActionError(
+                        "Password field interaction blocked for security.",
+                        "secure_field",
+                    )
+                if not meta.get("enabled", True):
+                    raise ClientActionError(
+                        f"Element {handle} ({meta['label']}) is disabled.",
+                        "element_disabled",
                     )
                 expected_hash = str(
                     payload.get("expectedIdentityHash") or payload.get("identityHash") or ""
                 ).strip().lower()
                 if expected_hash and expected_hash != str(meta.get("identityHash", "")).lower():
-                    raise RuntimeError(
-                        f"Stale element handle {handle}: identityHash changed (expected {expected_hash}, got {meta.get('identityHash')}). Re-observe before acting."
+                    raise ClientActionError(
+                        f"Stale element handle {handle}: identityHash changed (expected {expected_hash}, got {meta.get('identityHash')}). Re-observe before acting.",
+                        "stale_target",
                     )
                 if bg_mode and act in ("click", "click_element", "type", "type_element"):
                     msg = self._try_uia_background_action(
@@ -1929,16 +2201,19 @@ class WindowsOsEngine:
                             pass
                         msg = f"Focused {meta['handle']} ({meta['label']})"
                     else:  # type / type_element
+                        txt_el = str(payload.get("text") or "")
+                        ok_len, len_err = check_drive_type_length(txt_el)
+                        if not ok_len:
+                            raise ClientActionError(len_err or "Text too long.", "type_too_long")
                         _click_left()
                         interruptible_sleep_ms(25)
-                        if _type_unicode_str(
-                            str(payload.get("text") or ""), char_delay_ms
-                        ):
-                            msg = f"Typed into {meta['handle']}"
+                        ok_type, err_code, reason = _type_unicode_str(
+                            txt_el, char_delay_ms, expected_hwnd=active.get("hwnd")
+                        )
+                        if ok_type:
+                            msg = f"Typed {typed_text_log_summary(txt_el)} into {meta['handle']}"
                         else:
-                            raise RuntimeError(
-                                "Aborted typing: operator took physical control."
-                            )
+                            raise ClientActionError(reason, err_code)
             elif act == "click":
                 x, y = payload.get("x"), payload.get("y")
                 if x is None or y is None:
@@ -2072,21 +2347,27 @@ class WindowsOsEngine:
                     msg = f"Scrolled wheel (dx={wheel_x}, dy={wheel_y})"
             elif act in ("type", "type_text"):
                 if self._focused_element_is_password():
-                    raise RuntimeError(
-                        "Blocked autonomous typing into a password field."
+                    raise ClientActionError(
+                        "Blocked autonomous typing into a password field.",
+                        "secure_field",
                     )
                 txt = str(payload.get("text") or "")
-                if _type_unicode_str(txt, char_delay_ms):
-                    msg = f"Typed {len(txt)} characters"
+                ok_len, len_err = check_drive_type_length(txt)
+                if not ok_len:
+                    raise ClientActionError(len_err or "Text too long.", "type_too_long")
+                ok_type, err_code, reason = _type_unicode_str(
+                    txt, char_delay_ms, expected_hwnd=active.get("hwnd")
+                )
+                if ok_type:
+                    msg = f"Typed {typed_text_log_summary(txt)}"
                 else:
-                    raise RuntimeError(
-                        "Aborted typing: operator took physical control."
-                    )
+                    raise ClientActionError(reason, err_code)
             elif act == "hotkey":
                 raw_keys = payload.get("keys") if isinstance(payload.get("keys"), list) else payload.get("key")
                 if is_paste_hotkey(raw_keys) and self._focused_element_is_password():
-                    raise RuntimeError(
-                        "Blocked clipboard paste hotkey into a password field."
+                    raise ClientActionError(
+                        "Blocked clipboard paste hotkey into a password field.",
+                        "secure_field",
                     )
                 vks = parse_hotkey_vks(raw_keys)
                 if not vks:
@@ -2100,8 +2381,9 @@ class WindowsOsEngine:
             elif act in ("press", "press_key"):
                 raw = str(payload.get("key") or "")
                 if is_paste_hotkey(raw) and self._focused_element_is_password():
-                    raise RuntimeError(
-                        "Blocked clipboard paste hotkey into a password field."
+                    raise ClientActionError(
+                        "Blocked clipboard paste hotkey into a password field.",
+                        "secure_field",
                     )
                 vks = parse_hotkey_vks(raw)
                 if not vks:
@@ -2154,6 +2436,16 @@ class WindowsOsEngine:
             if data is not None:
                 out_res["data"] = data
             return out_res
+        except ClientActionError as exc:
+            err_out: dict[str, Any] = {
+                "ok": False,
+                "engine": ENGINE_NAME,
+                "message": str(exc),
+                "durationUs": max(1, (time.perf_counter_ns() - t0) // 1000),
+            }
+            if exc.error_code:
+                err_out["errorCode"] = exc.error_code
+            return err_out
         except Exception as exc:
             return {
                 "ok": False,

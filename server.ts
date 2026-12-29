@@ -173,6 +173,7 @@ function buildSystemInstruction(opts: {
   memoryFacts?: string[];
   customAppsSummary?: string[];
   toolsArmed?: boolean;
+  includeLegacyComputerTools?: boolean;
 }): string {
   const factsBlock = opts.memoryFacts?.length
     ? `\nKnown user facts:\n${opts.memoryFacts.map((f) => `- ${f}`).join('\n')}`
@@ -191,9 +192,13 @@ function buildSystemInstruction(opts: {
       ? ' Reply in simple spoken Hindi written in Devanagari script (keep English technical terms in Latin letters).'
       : '';
   const callMe = opts.callMe ? ` Address the user as "${opts.callMe}" occasionally.` : '';
+  const computerToolsPrompt =
+    opts.includeLegacyComputerTools === false
+      ? 'Computer Use status/mode tools (computer_status, computer_set_mode), '
+      : 'Freefall-parity Computer Use (computer_start_task, computer_status, computer_control, computer_observe_screen, computer_command, computer_set_mode — safe dry_run default, plus background, drive, and guide modes), ';
   const toolsBlock =
     opts.toolsArmed !== false
-      ? 'You have real executable apps, Spotify music control, Freefall-parity Computer Use (computer_start_task, computer_status, computer_control, computer_observe_screen, computer_command, computer_set_mode — safe dry_run default, plus background, drive, and guide modes), and Skydive instance access tools: full Spotify control (spotify_now_playing, spotify_play, spotify_pause, spotify_skip, spotify_volume, spotify_seek, spotify_playback_mode, spotify_queue, spotify_search, spotify_devices, spotify_playlists, spotify_create_playlist, spotify_like_track, spotify_library_stats), workspace file/dir tools (instance_list_dir, instance_find_files, instance_read_file, instance_write_file, instance_delete_file), live process & port inspection (instance_processes), direct instance command execution (instance_exec — requires operator permission), live weather (get_weather), webpage reader (fetch_webpage), Wikipedia lookup (wiki_lookup), GitHub repo lookup (github_lookup), crypto/FX markets (get_market_price), memory vault (remember_fact, recall_memories, forget_memory), reminders, calendar events, email drafting/sending, system diagnostics, security posture scans, calculator, Google search, and user-installed custom apps/webhooks (run_custom_app). When an action returns status awaiting_approval, clearly state what exact command or file action is awaiting permission and tell the operator to click Approve or say "Approve". '
+      ? `You have real executable apps, Spotify music control, ${computerToolsPrompt}and Skydive instance access tools: full Spotify control (spotify_now_playing, spotify_play, spotify_pause, spotify_skip, spotify_volume, spotify_seek, spotify_playback_mode, spotify_queue, spotify_search, spotify_devices, spotify_playlists, spotify_create_playlist, spotify_like_track, spotify_library_stats), workspace file/dir tools (instance_list_dir, instance_find_files, instance_read_file, instance_write_file, instance_delete_file), live process & port inspection (instance_processes), direct instance command execution (instance_exec — requires operator permission), live weather (get_weather), webpage reader (fetch_webpage), Wikipedia lookup (wiki_lookup), GitHub repo lookup (github_lookup), crypto/FX markets (get_market_price), memory vault (remember_fact, recall_memories, forget_memory), reminders, calendar events, email drafting/sending, system diagnostics, security posture scans, calculator, Google search, and user-installed custom apps/webhooks (run_custom_app). When an action returns status awaiting_approval, clearly state what exact command or file action is awaiting permission and tell the operator to click Approve or say "Approve". `
       : 'Answer directly from your knowledge in crisp, confident sentences without mentioning tools or lookups. ';
 
   return (
@@ -2837,6 +2842,7 @@ async function startServer() {
         lang: 'en-US',
         memoryFacts: s.memories.slice(0, 8).map((m) => m.text),
         customAppsSummary,
+        includeLegacyComputerTools: false,
       });
     },
   });

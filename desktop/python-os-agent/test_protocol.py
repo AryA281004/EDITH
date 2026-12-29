@@ -100,9 +100,9 @@ class ProtocolUnitTests(unittest.TestCase):
         )
         self.assertTrue(verify_hmac_hex(secret, canonical, env["signature"]))
 
-        self.assertEqual(speed_profile("slow"), (18, 28, 14))
-        self.assertEqual(speed_profile(None), (6, 14, 8))
-        self.assertEqual(speed_profile("fast"), (1, 6, 4))
+        self.assertEqual(speed_profile("slow"), (22, 28, 14))
+        self.assertEqual(speed_profile(None), (15, 14, 8))
+        self.assertEqual(speed_profile("fast"), (15, 6, 4))
         self.assertEqual(
             normalize_box(640, 360, 128, 72, 1280, 720),
             {"x": 500, "y": 500, "w": 100, "h": 100},

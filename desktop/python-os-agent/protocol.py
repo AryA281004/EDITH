@@ -215,14 +215,66 @@ def compute_snap_rect(
 
 
 
+EDITH_EVENT_TAG = 0x45444954  # ASCII 'EDIT' stamped into SendInput dwExtraInfo
+MAX_DRIVE_TYPE_CHARS = 1000
+DRIVE_TYPE_MIN_DELAY_MS = 15
+
+CLIENT_ERROR_CODES: frozenset[str] = frozenset(
+    {
+        "stale_target",
+        "off_target_window",
+        "covered_by_window",
+        "system_prompt_in_front",
+        "read_only_field",
+        "element_disabled",
+        "background_focus",
+        "secure_field",
+        "type_not_delivered",
+        "type_too_long",
+    }
+)
+
+
+def is_self_injected_event(flags: int, injected_mask: int, extra_info: int) -> bool:
+    """Return True ONLY when Windows marks the event injected AND it carries our EVENT_TAG."""
+    return (int(flags) & int(injected_mask)) != 0 and int(extra_info) == EDITH_EVENT_TAG
+
+
+def resolve_drive_char_delay_ms(speed: Optional[str]) -> int:
+    """Return safe Drive-mode per-character typing delay (floor 15 ms/char to avoid Win11 drops)."""
+    normalized = (speed or "").strip().lower()
+    if normalized == "slow":
+        return 22
+    if normalized == "fast":
+        return DRIVE_TYPE_MIN_DELAY_MS
+    return DRIVE_TYPE_MIN_DELAY_MS
+
+
+def check_drive_type_length(text: str, max_chars: int = MAX_DRIVE_TYPE_CHARS) -> tuple[bool, Optional[str]]:
+    """Enforce single-type character cap so Drive typing stays responsive and interruptible."""
+    if len(text or "") > max_chars:
+        return (
+            False,
+            f"Text length {len(text)} exceeds the {max_chars}-character single-type cap. Split into chunks.",
+        )
+    return (True, None)
+
+
+def typed_text_log_summary(text: str, *, is_password: bool = False) -> str:
+    """Return a privacy-safe log description without ever exposing raw typed characters."""
+    if is_password:
+        return "[REDACTED_PASSWORD_FIELD]"
+    return f"{len(text or '')} chars"
+
+
 def speed_profile(speed: Optional[str]) -> tuple[int, int, int]:
     """Return (char_delay_ms, drag_steps, drag_step_ms) matching desktop policy."""
     normalized = (speed or "").strip().lower()
     if normalized == "slow":
-        return (18, 28, 14)
+        return (22, 28, 14)
     if normalized == "fast":
-        return (1, 6, 4)
-    return (6, 14, 8)
+        return (DRIVE_TYPE_MIN_DELAY_MS, 6, 4)
+    return (DRIVE_TYPE_MIN_DELAY_MS, 14, 8)
 
 
 def is_excluded_app(

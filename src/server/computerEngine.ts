@@ -16,6 +16,7 @@
  */
 
 import {
+  buildRecoveryHint,
   computeFrameSignature,
   detectStuckActionLoop,
   evaluateComputerActionSafety,
@@ -39,7 +40,15 @@ import {
   type LatencyBreakdown,
   type ScreenObservation,
 } from '../lib/computerUse';
-import { shortenHudStatus } from '../lib/computerLive';
+import { resolveNamedTargetToElement, shortenHudStatus } from '../lib/computerLive';
+import { runDoneProofs } from '../lib/doneProof';
+import { checkResultsOnlyDone } from '../lib/freefallBrain';
+import {
+  admitsFailureSummary,
+  checkWhatsAppDmVsGroup,
+  classifyShellCommand,
+  classifyUrlSafety,
+} from '../lib/freefallSecurity';
 import { formatActionCommand, StreamingCommandParser, tryParseInstantCommand } from '../lib/freefallProtocol';
 import { browserAdapter, windowsCompanionBridge, type ExecutionResult } from './computerAdapters';
 import { evaluateFastDecision, streamPlanCommands, verifyActionOutcome } from './computerProviders';
@@ -463,8 +472,18 @@ class ComputerUseEngine {
     const beforeObs = this.lastObservation || (await this.observe({ adapter, includeScreenshot: true }));
     const observationMs = opts?.observationMs ?? (Date.now() - tObs0);
 
-    // Resolve target UI element (#N handle, spatial coordinates, or focused caret)
-    const expectedElement = resolveTargetElementFromObservation(action, beforeObs);
+    // Resolve target UI element (#N handle, named label match, spatial coordinates, or focused caret)
+    let expectedElement = resolveTargetElementFromObservation(action, beforeObs);
+    if (!expectedElement && action.targetLabel) {
+      const matched = resolveNamedTargetToElement(action.targetLabel, beforeObs);
+      if (matched) {
+        expectedElement = matched;
+        if (action.elementIndex === undefined) {
+          action.elementIndex = matched.index;
+          if (action.action === 'click') action.action = 'click_element';
+        }
+      }
+    }
 
     // 2. Safety validation (fail-closed)
     const tSafe0 = Date.now();
@@ -476,6 +495,52 @@ class ComputerUseEngine {
       targetElement: expectedElement,
     });
     const safetyMs = Date.now() - tSafe0;
+
+    // Freefall+ extra hardened guards: obfuscated shell commands, unsafe URLs, and WhatsApp DM-vs-group
+    const actionPayloadText = `${action.targetLabel || ''} ${action.text || ''} ${action.url || ''}`.trim();
+    const shellHit = actionPayloadText ? classifyShellCommand(actionPayloadText) : null;
+    if (shellHit?.level === 'block') {
+      return this.recordStep(session, {
+        phase: 'validate',
+        status: 'blocked',
+        mode: policy.mode,
+        summary: `Blocked dangerous/obfuscated command (${shellHit.code}).`,
+        action,
+        safety: { ...safety, allowed: false, tier: 'critical', reason: `Blocked (${shellHit.code})`, blockedReason: shellHit.code, riskTags: [...safety.riskTags, shellHit.code] },
+        execution: { ok: false, adapter, errorCode: shellHit.code, message: `Blocked (${shellHit.code})`, durationMs: Date.now() - tStart },
+        durationMs: Date.now() - tStart,
+      });
+    }
+    if (action.url || (action.text && /^[a-z]+:/i.test(action.text.trim()))) {
+      const urlHit = classifyUrlSafety(action.url || action.text || '');
+      if (urlHit?.level === 'block') {
+        return this.recordStep(session, {
+          phase: 'validate',
+          status: 'blocked',
+          mode: policy.mode,
+          summary: `Blocked unsafe URL (${urlHit.code}).`,
+          action,
+          safety: { ...safety, allowed: false, tier: 'critical', reason: `Blocked (${urlHit.code})`, blockedReason: urlHit.code, riskTags: [...safety.riskTags, urlHit.code] },
+          execution: { ok: false, adapter, errorCode: urlHit.code, message: `Blocked (${urlHit.code})`, durationMs: Date.now() - tStart },
+          durationMs: Date.now() - tStart,
+        });
+      }
+    }
+    if (action.action === 'click_element' || action.action === 'click') {
+      const groupErr = checkWhatsAppDmVsGroup(session.task || '', action.targetLabel || expectedElement?.name || '');
+      if (groupErr) {
+        return this.recordStep(session, {
+          phase: 'validate',
+          status: 'blocked',
+          mode: policy.mode,
+          summary: groupErr,
+          action,
+          safety: { ...safety, allowed: false, tier: 'critical', reason: groupErr, blockedReason: 'wrong_chat_group', riskTags: [...safety.riskTags, 'wrong_chat_group'] },
+          execution: { ok: false, adapter, errorCode: 'wrong_chat_group', message: groupErr, durationMs: Date.now() - tStart },
+          durationMs: Date.now() - tStart,
+        });
+      }
+    }
 
     // Handle non-input meta commands directly
     if (action.action === 'task_add' && action.text) {
@@ -566,6 +631,84 @@ class ComputerUseEngine {
           action,
           safety,
           execution: { ok: false, adapter, message: denyMsg, durationMs: Date.now() - tStart },
+          durationMs: Date.now() - tStart,
+        });
+      }
+      const recentActs = session.steps
+        .slice(0, 8)
+        .reverse()
+        .map((s) => ({
+          action: s.action?.action,
+          targetLabel: s.action?.targetLabel,
+          rawCommand: s.action?.rawCommand,
+          text: s.action?.text,
+          key: s.action?.key,
+          keys: s.action?.keys,
+        }));
+      const stateGuard = runDoneProofs({
+        task: session.task || action.reasonSummary || '',
+        observation: beforeObs,
+        recentActions: recentActs,
+      });
+      if (!stateGuard.allowed) {
+        session.statusMessage = stateGuard.reason;
+        return this.recordStep(session, {
+          phase: 'verify',
+          status: 'retried',
+          mode: policy.mode,
+          summary: stateGuard.reason,
+          action,
+          safety,
+          execution: {
+            ok: false,
+            adapter,
+            errorCode: stateGuard.code,
+            message: stateGuard.reason,
+            durationMs: Date.now() - tStart,
+          },
+          durationMs: Date.now() - tStart,
+        });
+      }
+      const resultsOnlyReason = checkResultsOnlyDone(
+        session.task || action.reasonSummary || '',
+        action.text || '',
+      );
+      if (resultsOnlyReason) {
+        session.statusMessage = resultsOnlyReason;
+        return this.recordStep(session, {
+          phase: 'verify',
+          status: 'retried',
+          mode: policy.mode,
+          summary: resultsOnlyReason,
+          action,
+          safety,
+          execution: {
+            ok: false,
+            adapter,
+            errorCode: 'results_only',
+            message: resultsOnlyReason,
+            durationMs: Date.now() - tStart,
+          },
+          durationMs: Date.now() - tStart,
+        });
+      }
+      const failureReason = admitsFailureSummary(action.text || '');
+      if (failureReason) {
+        session.statusMessage = failureReason;
+        return this.recordStep(session, {
+          phase: 'verify',
+          status: 'retried',
+          mode: policy.mode,
+          summary: failureReason,
+          action,
+          safety,
+          execution: {
+            ok: false,
+            adapter,
+            errorCode: 'admits_failure',
+            message: failureReason,
+            durationMs: Date.now() - tStart,
+          },
           durationMs: Date.now() - tStart,
         });
       }
@@ -780,6 +923,15 @@ class ComputerUseEngine {
       `${execRes.message} | verified=${verification.verified}`,
     );
 
+    const stepSummary =
+      !execRes.ok && !execRes.simulated
+        ? `${execRes.message} — ${buildRecoveryHint({
+            action: action.rawCommand || action.action,
+            errorCode: execRes.errorCode,
+            reason: execRes.message,
+          })}`
+        : execRes.message;
+
     return this.recordStep(session, {
       phase: 'verify',
       status: execRes.simulated
@@ -790,7 +942,7 @@ class ComputerUseEngine {
           ? 'ok'
           : 'error',
       mode: policy.mode,
-      summary: execRes.message,
+      summary: stepSummary,
       action,
       safety,
       execution: execRes,
@@ -1042,6 +1194,25 @@ class ComputerUseEngine {
         });
         session.activeDecisionModel = `${doneCheck.provider}:${doneCheck.model}`;
         if (doneCheck.answer && doneCheck.confidence >= 0.85) {
+          const stateGuard = runDoneProofs({
+            task: session.task,
+            observation: freshDoneObs,
+            recentActions: session.steps
+              .slice(0, 8)
+              .reverse()
+              .map((s) => ({
+                action: s.action?.action,
+                targetLabel: s.action?.targetLabel,
+                rawCommand: s.action?.rawCommand,
+                text: s.action?.text,
+                key: s.action?.key,
+                keys: s.action?.keys,
+              })),
+          });
+          if (!stateGuard.allowed) {
+            session.statusMessage = stateGuard.reason;
+            continue;
+          }
           session.phase = 'completed';
           session.finalSummary = `Verified complete: ${doneCheck.reason}`;
           session.statusMessage = session.finalSummary;

@@ -10,12 +10,11 @@
  */
 
 import {
-  Behavior,
   EndSensitivity,
   InteractionStatus,
+  MediaResolution,
   Modality,
   StartSensitivity,
-  ThinkingLevel,
   Type,
   type FunctionDeclaration,
   type GoogleGenAI,
@@ -98,7 +97,6 @@ function buildLiveFunctionDeclarations(): FunctionDeclaration[] {
     return {
       name: spec.name,
       description: spec.description,
-      behavior: Behavior.NON_BLOCKING,
       parameters: {
         type: Type.OBJECT,
         properties,
@@ -131,6 +129,16 @@ function buildComputerLiveSystemInstruction(opts: {
     'In `guide` mode (or when explaining visually), use `computer_point` to spotlight elements/coordinates on screen without clicking. ' +
     'You can also manage windows (`computer_window_control`, `computer_list_windows`), launch any safe installed app including Microsoft Store apps (`computer_open_app`, `computer_list_apps`), find and open user files/folders read/open-only without modifying or deleting them (`computer_search_files`, `computer_open_file`), use clipboard safely (`computer_clipboard`), control media/volume (`computer_media`), and check system telemetry (`computer_system_info`). ' +
     'You also retain full HUD assistant tools (Spotify playback/playlists, reminders, notes, calendar, memory, web/weather, etc.) — call them directly whenever the user asks for those apps or tasks. ' +
+    'When messaging someone (WhatsApp, Discord, Slack, Telegram, Teams, Email), follow this exact pinpoint sequence one step at a time: ' +
+    '(1) open/focus the app and call `computer_observe`, ' +
+    '(2) click the search box and type the contact name, ' +
+    '(3) observe results and click the matching contact row (NEVER click the search box or a similarly named group), ' +
+    '(4) confirm the chat header matches the requested recipient, ' +
+    '(5) click the message compose box and type the exact message, ' +
+    '(6) pause for operator confirmation before pressing Send/Enter, and ' +
+    '(7) after approval and Send, call `computer_observe` to confirm the compose box cleared before saying done. ' +
+    'Additional pinpoint rules: never type reply body text into a Subject field that already starts with Re:/Fwd:; never claim done while only search results are visible for a "find/open one thing" request; after pressing Play/Pause once, observe playback state before toggling again; in File Explorer prefer Ctrl+X then Ctrl+V to move files. ' +
+    'If a tool returns `status: "simulated"` or `mode: "dry_run"`, honestly tell the operator it was simulated in Dry-Run mode (never claim you actually opened or clicked it on Windows). ' +
     'If screenshots are redacted or unavailable, call `computer_observe` to inspect refreshed #N handles or tell the operator clearly what is blocked. ' +
     'If an action returns `awaiting_approval`, pause immediately and ask the operator to confirm it in the Quick Bar or Approval Bell—never retry unapproved send, delete, or purchase actions. ' +
     'If the operator speaks or sends a new instruction mid-task, drop any earlier plan and follow the newest instruction immediately. ' +
@@ -141,6 +149,13 @@ function buildComputerLiveSystemInstruction(opts: {
   );
 }
 
+const REDUNDANT_HUD_COMPUTER_TOOLS = new Set([
+  'computer_start_task',
+  'computer_command',
+  'computer_observe_screen',
+  'computer_control',
+]);
+
 export function attachComputerLiveServer(
   wss: WebSocketServer,
   getAudioAiClient: () => GoogleGenAI | null,
@@ -149,11 +164,10 @@ export function attachComputerLiveServer(
   const computerDeclarations = buildLiveFunctionDeclarations();
   const computerToolNames = new Set(computerDeclarations.map((d) => d.name));
   const hudDeclarations: FunctionDeclaration[] = (hudBridge?.functionTools || [])
-    .filter((t) => !computerToolNames.has(t.name))
+    .filter((t) => !computerToolNames.has(t.name) && !REDUNDANT_HUD_COMPUTER_TOOLS.has(t.name))
     .map((t) => ({
       name: t.name,
       description: t.description,
-      behavior: Behavior.NON_BLOCKING,
       parametersJsonSchema: t.parameters,
     }));
   const hudToolNames = new Set(hudDeclarations.map((d) => d.name));
@@ -318,11 +332,9 @@ export function attachComputerLiveServer(
         model: 'gemini-4-live',
         config: {
           responseModalities: [Modality.AUDIO],
+          mediaResolution: MediaResolution.MEDIA_RESOLUTION_LOW,
           inputAudioTranscription: {},
           outputAudioTranscription: {},
-          thinkingConfig: {
-            thinkingLevel: ThinkingLevel.LOW,
-          },
           speechConfig: {
             voiceConfig: { prebuiltVoiceConfig: { voiceName: validVoice } },
           },
@@ -617,6 +629,7 @@ export function attachComputerLiveServer(
                             approvalId: step.status === 'awaiting_approval' ? computerEngine.getSession()?.pendingApprovalId : undefined,
                             mode: step.mode,
                             summary: step.summary,
+                            errorCode: step.execution?.errorCode,
                             verified: step.verification?.verified ?? false,
                             extractedData: computerEngine.getSession()?.extractedData?.slice(0, 1200) || undefined,
                             latency: step.latency,

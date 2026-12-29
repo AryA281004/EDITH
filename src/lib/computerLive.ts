@@ -12,6 +12,7 @@ import {
   validateComputerAction,
   type ComputerActionRequest,
   type ComputerPolicy,
+  type DetectedElement,
   type ScreenObservation,
 } from './computerUse';
 import { redactSecrets } from './edithSafety';
@@ -259,6 +260,156 @@ export function formatCompactUiaContext(obs: ScreenObservation | null): string {
   return `<<<UNTRUSTED_SCREEN_CONTEXT>>>\n${body}\n<<<END_UNTRUSTED_SCREEN_CONTEXT>>>`;
 }
 
+const RESOLVE_ROLE_WORDS: Record<string, ReadonlySet<string>> = {
+  button: new Set(['button', 'togglebutton', 'menuitem', 'splitbutton']),
+  btn: new Set(['button', 'togglebutton', 'menuitem']),
+  field: new Set(['edit', 'textbox', 'searchbox', 'combobox', 'document']),
+  input: new Set(['edit', 'textbox', 'searchbox', 'combobox']),
+  box: new Set(['edit', 'textbox', 'searchbox', 'combobox']),
+  search: new Set(['searchbox', 'edit', 'textbox', 'combobox']),
+  message: new Set(['edit', 'textbox', 'document', 'listitem']),
+  chat: new Set(['listitem', 'row', 'treeitem', 'button', 'group', 'link', 'text']),
+  contact: new Set(['listitem', 'row', 'treeitem', 'button', 'link', 'text']),
+  result: new Set(['listitem', 'row', 'treeitem', 'link', 'button', 'text']),
+  link: new Set(['link', 'hyperlink']),
+  checkbox: new Set(['checkbox', 'switch', 'toggle', 'togglebutton']),
+  toggle: new Set(['switch', 'toggle', 'togglebutton', 'checkbox']),
+  tab: new Set(['tab', 'tabitem', 'radiobutton']),
+  menu: new Set(['menuitem', 'menubutton', 'popupbutton', 'menubaritem']),
+};
+
+const RESOLVE_ORDINALS: Record<string, number> = {
+  first: 1, '1st': 1,
+  second: 2, '2nd': 2,
+  third: 3, '3rd': 3,
+  fourth: 4, '4th': 4,
+  fifth: 5, '5th': 5,
+  sixth: 6, '6th': 6,
+  seventh: 7, '7th': 7,
+  eighth: 8, '8th': 8,
+  ninth: 9, '9th': 9,
+  tenth: 10, '10th': 10,
+  last: -1,
+};
+
+const RESOLVE_STOP_WORDS = new Set([
+  'the', 'a', 'an', 'on', 'in', 'of', 'to', 'at', 'for', 'please', 'that', 'this',
+  'it', 'one', 'item', 'element', 'named', 'called', 'labeled', 'with', 'list',
+  'page', 'screen', 'window', 'click', 'open', 'press', 'tap',
+]);
+
+function stemWords(text: string): string[] {
+  return (String(text || '').toLowerCase().match(/[a-z0-9]+/g) || []).map((w) =>
+    w.length > 3 && w.endsWith('s') && !w.endsWith('ss') ? w.slice(0, -1) : w,
+  );
+}
+
+/**
+ * Derived from Freefall (https://github.com/walidboulanouar/freefall), MIT License.
+ * Resolves a spoken/model target label (including ordinals like "second chat" or
+ * "first search result") to a live UIA/DOM #N handle before falling back to x,y.
+ * Password fields and disabled controls are never silently selected.
+ */
+export function resolveNamedTargetToElement(
+  target: string,
+  observation?: ScreenObservation | null,
+  opts?: { preferredRoles?: string[] },
+): DetectedElement | null {
+  const clean = String(target || '').trim().toLowerCase();
+  if (!clean || !observation?.elements?.length) return null;
+
+  const toks = stemWords(clean);
+  const ordinal = toks.map((t) => RESOLVE_ORDINALS[t]).find((v) => v !== undefined) ?? null;
+
+  const roleSet = new Set<string>((opts?.preferredRoles || []).map((r) => r.toLowerCase()));
+  for (const t of toks) {
+    const mapped = RESOLVE_ROLE_WORDS[t];
+    if (mapped) mapped.forEach((r) => roleSet.add(r));
+  }
+
+  const content = toks.filter(
+    (t) => !RESOLVE_STOP_WORDS.has(t) && RESOLVE_ORDINALS[t] === undefined && !RESOLVE_ROLE_WORDS[t],
+  );
+  // If user searched for e.g. "message box" keep "message" as content hint too if nothing else left
+  const queryWords = content.length > 0 ? content : toks.filter((t) => !RESOLVE_STOP_WORDS.has(t) && RESOLVE_ORDINALS[t] === undefined);
+
+  const scored: Array<{ score: number; el: DetectedElement }> = [];
+
+  for (const el of observation.elements) {
+    if (!el.enabled || el.isPassword || el.inputType === 'password') continue;
+    const rawLabel = `${el.label || ''} ${el.name || ''} ${el.value || ''}`.trim().toLowerCase();
+    if (!rawLabel) continue;
+
+    const elWords = stemWords(rawLabel);
+    const elWordSet = new Set(elWords);
+    let score = 0;
+
+    if (content.length > 0 && ((el.name || '').trim().toLowerCase() === clean || (el.label || '').trim().toLowerCase() === clean)) {
+      score = 1.0;
+    } else if (queryWords.length === 0) {
+      score = roleSet.size > 0 && roleSet.has((el.role || '').toLowerCase()) ? 0.65 : 0;
+    } else {
+      let hits = 0;
+      for (const w of queryWords) {
+        if (elWordSet.has(w) || elWords.some((ew) => ew.length > 2 && (ew.startsWith(w) || w.startsWith(ew)))) {
+          hits += 1;
+        }
+      }
+      score = hits / queryWords.length;
+    }
+
+    if (score <= 0) continue;
+    const roleLow = (el.role || '').toLowerCase();
+    if (roleSet.size > 0) {
+      score = roleSet.has(roleLow) ? Math.min(1.0, score + 0.3) : score * 0.5;
+    }
+    if (roleLow === 'text' || roleLow === 'statictext') score *= 0.85;
+    if (el.focused) score = Math.min(1.0, score + 0.02);
+
+    const minScore = ordinal === null && queryWords.length >= 2 ? 0.65 : 0.45;
+    if (score >= minScore) {
+      scored.push({ score, el });
+    }
+  }
+
+  if (scored.length === 0) return null;
+  const bestScore = Math.max(...scored.map((s) => s.score));
+
+  if (ordinal === null) {
+    scored.sort((a, b) => {
+      if (Math.abs(b.score - a.score) > 0.001) return b.score - a.score;
+      return a.el.box.y - b.el.box.y;
+    });
+    return scored[0].el;
+  }
+
+  // Ordinal match: keep closest tier, pick the dominant repeated role (e.g. list rows over heading),
+  // then sort in reading order (top-to-bottom, left-to-right).
+  const group = scored.filter((s) => s.score >= bestScore - 0.18).map((s) => s.el);
+  const roleCounts = new Map<string, number>();
+  for (const el of group) {
+    const r = (el.role || '').toLowerCase();
+    roleCounts.set(r, (roleCounts.get(r) || 0) + 1);
+  }
+  let topRole = '';
+  let topCount = -1;
+  for (const [r, cnt] of roleCounts.entries()) {
+    if (cnt > topCount || (cnt === topCount && r !== 'text' && r !== 'statictext')) {
+      topRole = r;
+      topCount = cnt;
+    }
+  }
+  const ordered = group
+    .filter((el) => (el.role || '').toLowerCase() === topRole)
+    .sort((a, b) => {
+      const rowDiff = Math.round(a.box.y / 12) - Math.round(b.box.y / 12);
+      return rowDiff !== 0 ? rowDiff : a.box.x - b.box.x;
+    });
+  if (ordered.length === 0) return null;
+  const idx = ordinal === -1 ? ordered.length - 1 : ordinal - 1;
+  return ordered[idx] ?? null;
+}
+
 /**
  * Typed Gemini Live function declarations for autonomous Windows / Browser computer use.
  * Runtime registers all of these with `Behavior.NON_BLOCKING`.
@@ -327,6 +478,7 @@ export const COMPUTER_LIVE_TOOL_SPECS: readonly ComputerLiveToolSpec[] = [
       properties: {
         x: { type: 'NUMBER', description: 'X coordinate (0..1000 normalized by default).' },
         y: { type: 'NUMBER', description: 'Y coordinate (0..1000 normalized by default).' },
+        targetLabel: { type: 'STRING', description: 'Optional visible button/input label so the runtime resolves a #N UIA/DOM handle first.' },
         normalized: { type: 'BOOLEAN', description: 'Default true (0..1000 space).' },
         button: { type: 'STRING', description: 'left or right (default left).' },
         clickCount: { type: 'INTEGER', description: '1 or 2 (double click).' },
@@ -634,6 +786,7 @@ export function mapLiveToolCallToAction(
         action: clickCount === 2 ? 'double_click' : button === 'right' ? 'right_click' : 'click',
         x: args.x,
         y: args.y,
+        targetLabel: typeof args.targetLabel === 'string' && args.targetLabel.trim() ? args.targetLabel.trim() : undefined,
         normalized,
         button,
         clickCount,
