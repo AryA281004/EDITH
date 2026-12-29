@@ -2,29 +2,42 @@ from __future__ import annotations
 
 import ctypes
 import io
+import json
 import os
+import subprocess
 import sys
 import threading
 import time
 from ctypes import wintypes
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
 from protocol import (
+    BLOCKED_DIR_NAMES,
+    READ_ONLY_OS_ACTIONS,
     base64_encode,
     build_detected_element,
     clamp_volume_percent,
     compute_snap_rect,
     fnv1a_64_hex,
     is_excluded_app,
+    is_paste_hotkey,
+    is_safe_app_name_for_open,
+    is_safe_apps_folder_id,
     is_safe_http_url,
+    is_safe_open_file_path,
+    is_sensitive_path,
     map_media_virtual_key,
     map_virtual_key,
     parse_hotkey_vks,
     redact_sensitive_text,
     resolve_allowlisted_app,
     resolve_screen_point,
+    resolve_scroll_deltas,
+    resolve_volume_level,
     sanitize_shortcut_name,
+    should_clear_user_interrupt,
     speed_profile,
 )
 from win32_hooks import (
@@ -45,6 +58,7 @@ from win32_hooks import (
     send_mouse_flags,
     send_unicode_code_unit,
     set_drive_monitoring,
+    set_user_interrupt,
 )
 
 try:
@@ -679,22 +693,34 @@ def _collect_shortcuts_recursive(
     seen: set[str],
     mapping: dict[str, dict[str, str]],
     extra_excluded: tuple[str, ...],
+    *,
+    source: str = "start_menu",
+    max_depth: int = 4,
+    max_items: int = 500,
 ) -> None:
-    if depth > 3 or len(out) >= 150 or not directory.is_dir():
+    if depth > max_depth or len(out) >= max_items or not directory.is_dir():
         return
     try:
         entries = list(directory.iterdir())
     except Exception:
         return
     for entry in entries:
-        if len(out) >= 150:
+        if len(out) >= max_items:
             break
         try:
             if entry.is_dir():
                 _collect_shortcuts_recursive(
-                    entry, depth + 1, out, seen, mapping, extra_excluded
+                    entry,
+                    depth + 1,
+                    out,
+                    seen,
+                    mapping,
+                    extra_excluded,
+                    source=source,
+                    max_depth=max_depth,
+                    max_items=max_items,
                 )
-            elif entry.suffix.lower() == ".lnk":
+            elif entry.suffix.lower() in (".lnk", ".url"):
                 safe_name = sanitize_shortcut_name(entry.stem, extra_excluded)
                 if not safe_name:
                     continue
@@ -705,12 +731,227 @@ def _collect_shortcuts_recursive(
                 info = {
                     "name": safe_name,
                     "launchTarget": str(entry),
-                    "source": "start_menu",
+                    "source": source,
                 }
                 mapping[key] = info
                 out.append(info)
         except Exception:
             continue
+
+
+def _collect_registry_app_paths(
+    out: list[dict[str, str]],
+    seen: set[str],
+    mapping: dict[str, dict[str, str]],
+    extra_excluded: tuple[str, ...],
+    *,
+    max_items: int = 500,
+) -> None:
+    """Read-only scan of Windows Registry App Paths (HKLM & HKCU)."""
+    try:
+        import winreg  # type: ignore  # noqa: PLC0415
+    except Exception:
+        return
+
+    subkey = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"
+    for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        if len(out) >= max_items:
+            break
+        try:
+            with winreg.OpenKey(hive, subkey, 0, winreg.KEY_READ) as root:
+                idx = 0
+                while len(out) < max_items:
+                    try:
+                        app_key_name = winreg.EnumKey(root, idx)
+                    except OSError:
+                        break
+                    idx += 1
+                    stem = Path(app_key_name).stem
+                    safe_name = sanitize_shortcut_name(stem, extra_excluded)
+                    if not safe_name:
+                        continue
+                    key = safe_name.lower()
+                    if key in seen:
+                        continue
+                    try:
+                        with winreg.OpenKey(root, app_key_name, 0, winreg.KEY_READ) as app_key:
+                            val, _ = winreg.QueryValueEx(app_key, "")
+                            target = str(val or "").strip().strip('"')
+                            if not target or not target.lower().endswith(".exe"):
+                                continue
+                            if not Path(target).exists():
+                                continue
+                            seen.add(key)
+                            info = {
+                                "name": safe_name,
+                                "launchTarget": target,
+                                "source": "registry",
+                            }
+                            mapping[key] = info
+                            out.append(info)
+                    except Exception:
+                        continue
+        except Exception:
+            continue
+
+
+def _collect_store_apps(
+    out: list[dict[str, str]],
+    seen: set[str],
+    mapping: dict[str, dict[str, str]],
+    extra_excluded: tuple[str, ...],
+    *,
+    max_items: int = 500,
+) -> None:
+    """Read-only discovery of Microsoft Store / UWP apps via Get-StartApps."""
+    if len(out) >= max_items:
+        return
+    try:
+        proc = subprocess.run(
+            [
+                "powershell",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Get-StartApps | Select-Object Name,AppID | ConvertTo-Json -Compress",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=4.5,
+            check=False,
+        )
+        raw = (proc.stdout or "").strip()
+        if not raw or proc.returncode != 0:
+            return
+        parsed = json.loads(raw)
+        items = parsed if isinstance(parsed, list) else [parsed]
+        for item in items:
+            if len(out) >= max_items or not isinstance(item, dict):
+                break
+            raw_name = str(item.get("Name") or "").strip()
+            app_id = str(item.get("AppID") or "").strip()
+            safe_name = sanitize_shortcut_name(raw_name, extra_excluded)
+            if not safe_name or not is_safe_apps_folder_id(app_id):
+                continue
+            key = safe_name.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            info = {
+                "name": safe_name,
+                "launchTarget": f"shell:AppsFolder\\{app_id}",
+                "source": "store",
+            }
+            mapping[key] = info
+            out.append(info)
+    except Exception:
+        return
+
+
+def _default_user_search_roots() -> list[Path]:
+    home = Path.home()
+    candidates = [
+        home / "Desktop",
+        home / "Documents",
+        home / "Downloads",
+        home / "Pictures",
+        home / "Music",
+        home / "Videos",
+        home / "OneDrive",
+    ]
+    seen: set[str] = set()
+    roots: list[Path] = []
+    for p in candidates:
+        try:
+            if p.is_dir():
+                resolved = str(p.resolve()).lower()
+                if resolved not in seen:
+                    seen.add(resolved)
+                    roots.append(p)
+        except Exception:
+            continue
+    return roots
+
+
+def _search_files_readonly(
+    query: str,
+    *,
+    root: Optional[str] = None,
+    max_results: int = 40,
+    max_depth: int = 5,
+    extra_excluded: tuple[str, ...] = (),
+) -> list[dict[str, Any]]:
+    """Read-only metadata search across user folders (never reads or modifies contents)."""
+    needle = (query or "").strip().lower()
+    if not needle:
+        raise RuntimeError("Search query is required.")
+    cap = max(1, min(100, int(max_results)))
+    depth_cap = max(1, min(8, int(max_depth)))
+    deadline = time.monotonic() + 3.5
+
+    if root and root.strip():
+        root_path = Path(root.strip()).expanduser()
+        ok, err = is_safe_open_file_path(str(root_path), is_dir=True, extra_excluded=extra_excluded)
+        if not ok:
+            raise RuntimeError(err)
+        if not root_path.is_dir():
+            raise RuntimeError(f"Folder does not exist: {root}")
+        roots = [root_path]
+    else:
+        roots = _default_user_search_roots()
+
+    results: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def walk(directory: Path, depth: int) -> None:
+        if len(results) >= cap or depth > depth_cap or time.monotonic() > deadline:
+            return
+        try:
+            with os.scandir(directory) as it:
+                entries = list(it)
+        except Exception:
+            return
+        for entry in entries:
+            if len(results) >= cap or time.monotonic() > deadline:
+                break
+            try:
+                entry_path = entry.path
+                entry_name = entry.name
+                entry_lower = entry_name.lower()
+                is_dir = entry.is_dir(follow_symlinks=False)
+                if is_dir and entry_lower in BLOCKED_DIR_NAMES:
+                    continue
+                if is_sensitive_path(entry_path, extra_excluded):
+                    continue
+                if needle in entry_lower:
+                    norm_key = entry_path.lower()
+                    if norm_key not in seen:
+                        seen.add(norm_key)
+                        st = entry.stat(follow_symlinks=False)
+                        ext = "" if is_dir else Path(entry_name).suffix.lower()
+                        results.append(
+                            {
+                                "name": entry_name,
+                                "path": entry_path,
+                                "isDir": is_dir,
+                                "sizeBytes": 0 if is_dir else int(st.st_size),
+                                "modifiedAt": datetime.fromtimestamp(
+                                    st.st_mtime, tz=timezone.utc
+                                ).isoformat(),
+                                "ext": ext,
+                            }
+                        )
+                if is_dir and depth < depth_cap:
+                    walk(Path(entry_path), depth + 1)
+            except Exception:
+                continue
+
+    for base in roots:
+        if len(results) >= cap or time.monotonic() > deadline:
+            break
+        walk(base, 0)
+
+    return results
 
 
 class WindowsOsEngine:
@@ -722,6 +963,8 @@ class WindowsOsEngine:
             _enumerate_monitors(), None
         )
         self._app_cache: dict[str, dict[str, str]] = {}
+        self._app_list_cache: list[dict[str, str]] = []
+        self._app_cache_ts: float = 0.0
         self._extra_excluded: tuple[str, ...] = ()
         self._uia_init = None
         if auto is not None:
@@ -926,6 +1169,9 @@ class WindowsOsEngine:
         except Exception:
             return (None, changed, frame_hash)
 
+    def _invalidate_uia_cache(self) -> None:
+        self._uia_cache: Optional[dict[str, Any]] = None
+
     def _scan_uia_elements(
         self,
         active: dict[str, Any],
@@ -933,27 +1179,44 @@ class WindowsOsEngine:
         cap_origin_y: int,
         cap_w: int,
         cap_h: int,
+        *,
+        force_rescan: bool = False,
     ) -> tuple[list[dict[str, Any]], list[Any]]:
+        hwnd = int(active.get("hwnd") or 0)
+        title = str(active.get("windowTitle") or "")
+        cached = getattr(self, "_uia_cache", None)
+        now_m = time.monotonic()
+        if (
+            not force_rescan
+            and isinstance(cached, dict)
+            and cached.get("hwnd") == hwnd
+            and cached.get("windowTitle") == title
+            and cached.get("bounds") == (cap_origin_x, cap_origin_y, cap_w, cap_h)
+            and (now_m - float(cached.get("scannedAt", 0.0))) < 3.0
+        ):
+            return list(cached.get("elements") or []), list(cached.get("rawControls") or [])
+
         elements: list[dict[str, Any]] = []
         raw_controls: list[Any] = []
         if auto is None:
             return elements, raw_controls
 
         try:
-            hwnd = active.get("hwnd") or 0
             root = auto.ControlFromHandle(hwnd) if hwnd else auto.GetForegroundControl()
             if not root:
                 return elements, raw_controls
 
-            deadline = time.monotonic() + 0.25
+            deadline = time.monotonic() + 0.45
             visited = 0
 
             def walk(ctrl: Any, depth: int = 0) -> None:
                 nonlocal visited
-                if len(elements) >= 40 or depth > 7 or visited >= 220 or time.monotonic() > deadline:
+                if len(elements) >= 120 or depth > 12 or visited >= 900 or time.monotonic() > deadline:
                     return
                 visited += 1
                 try:
+                    if getattr(ctrl, "IsOffscreen", False):
+                        return
                     ctype = ctrl.ControlTypeName or ""
                     if ctype in INTERACTIVE_UIA_TYPES:
                         rect = ctrl.BoundingRectangle
@@ -1018,13 +1281,21 @@ class WindowsOsEngine:
                             )
                             raw_controls.append(ctrl)
                     for child in ctrl.GetChildren():
-                        if len(elements) >= 40 or time.monotonic() > deadline:
+                        if len(elements) >= 120 or visited >= 900 or time.monotonic() > deadline:
                             break
                         walk(child, depth + 1)
                 except Exception:
                     return
 
             walk(root, 0)
+            self._uia_cache = {
+                "hwnd": hwnd,
+                "windowTitle": title,
+                "bounds": (cap_origin_x, cap_origin_y, cap_w, cap_h),
+                "scannedAt": time.monotonic(),
+                "elements": elements,
+                "rawControls": raw_controls,
+            }
         except Exception:
             pass
         return elements, raw_controls
@@ -1040,7 +1311,9 @@ class WindowsOsEngine:
 
     def release_all(self) -> dict[str, Any]:
         t0 = time.perf_counter_ns()
+        set_user_interrupt()
         set_drive_monitoring(False)
+        self._invalidate_uia_cache()
         emergency_release_modifiers()
         return {
             "ok": True,
@@ -1070,11 +1343,17 @@ class WindowsOsEngine:
         res["message"] = "Cancelled pending native OS action and released modifiers."
         return res
 
-    def _discover_start_menu_apps(self) -> list[dict[str, str]]:
+    def _discover_all_apps(self, force_refresh: bool = False) -> list[dict[str, str]]:
+        now = time.monotonic()
+        with self._lock:
+            if not force_refresh and self._app_list_cache and (now - self._app_cache_ts) < 60.0:
+                return list(self._app_list_cache)
+
         apps: list[dict[str, str]] = []
         seen: set[str] = set()
         mapping: dict[str, dict[str, str]] = {}
 
+        # 1. Start Menu shortcuts (.lnk & .url)
         for env_key in ("APPDATA", "ProgramData"):
             base = os.environ.get(env_key)
             if not base:
@@ -1087,43 +1366,129 @@ class WindowsOsEngine:
                 / "Programs"
             )
             _collect_shortcuts_recursive(
-                start_dir, 0, apps, seen, mapping, self._extra_excluded
+                start_dir, 0, apps, seen, mapping, self._extra_excluded, source="start_menu"
             )
+
+        # 2. Desktop shortcuts (.lnk & .url)
+        desktop_dirs = [Path.home() / "Desktop"]
+        public_dir = os.environ.get("PUBLIC")
+        if public_dir:
+            desktop_dirs.append(Path(public_dir) / "Desktop")
+        for d_dir in desktop_dirs:
+            _collect_shortcuts_recursive(
+                d_dir, 0, apps, seen, mapping, self._extra_excluded, source="desktop", max_depth=2
+            )
+
+        # 3. Windows Registry App Paths (read-only)
+        _collect_registry_app_paths(apps, seen, mapping, self._extra_excluded)
+
+        # 4. Microsoft Store / UWP apps (read-only Get-StartApps)
+        _collect_store_apps(apps, seen, mapping, self._extra_excluded)
 
         with self._lock:
             self._app_cache = mapping
-        return apps[:120]
+            self._app_list_cache = apps
+            self._app_cache_ts = now
+        return list(apps)
+
+    def _discover_start_menu_apps(self) -> list[dict[str, str]]:
+        return self._discover_all_apps()
+
+    def _lookup_cached_app(self, needle: str) -> Optional[dict[str, str]]:
+        with self._lock:
+            exact = self._app_cache.get(needle)
+            if exact is not None:
+                return exact
+            prefix = next((v for k, v in self._app_cache.items() if k.startswith(needle)), None)
+            if prefix is not None:
+                return prefix
+            return next((v for k, v in self._app_cache.items() if needle in k), None)
 
     def _launch_app_safely(self, app_key: str) -> str:
-        if is_excluded_app(app_key, self._extra_excluded):
-            raise RuntimeError(f"App '{app_key}' is excluded for credential safety.")
-        allowlisted = resolve_allowlisted_app(app_key)
-        if allowlisted:
-            _shell_execute_open(allowlisted)
-            return f"Launched allowlisted app {app_key}"
-
+        ok, err = is_safe_app_name_for_open(app_key, self._extra_excluded)
+        if not ok:
+            raise RuntimeError(err)
         needle = (app_key or "").strip().lower()
-        if not needle:
-            raise RuntimeError("App name is required.")
+
+        errors: list[str] = []
+        allowlisted = resolve_allowlisted_app(needle)
+        if allowlisted:
+            try:
+                _shell_execute_open(allowlisted)
+                return f"Launched allowlisted app {app_key}"
+            except Exception as exc:
+                errors.append(f"{allowlisted}: {exc}")
+
+        # Try known per-user install paths and URI handlers for common Windows apps
+        extra_targets: list[str] = []
+        if needle == "spotify":
+            appdata = os.environ.get("APPDATA", "")
+            if appdata:
+                extra_targets.append(str(Path(appdata) / "Spotify" / "Spotify.exe"))
+            extra_targets.append("spotify:")
+        elif needle in ("code", "vscode"):
+            local_app = os.environ.get("LOCALAPPDATA", "")
+            if local_app:
+                extra_targets.append(
+                    str(Path(local_app) / "Programs" / "Microsoft VS Code" / "Code.exe")
+                )
+
+        for target in extra_targets:
+            if target.endswith(":"):
+                try:
+                    _shell_execute_open(target)
+                    return f"Launched {app_key} via URI ({target})"
+                except Exception as exc:
+                    errors.append(f"{target}: {exc}")
+            elif Path(target).exists():
+                try:
+                    _shell_execute_open(target)
+                    return f"Launched {app_key} from {target}"
+                except Exception as exc:
+                    errors.append(f"{target}: {exc}")
 
         with self._lock:
             cache_empty = len(self._app_cache) == 0
         if cache_empty:
-            self._discover_start_menu_apps()
+            self._discover_all_apps()
 
-        with self._lock:
-            entry = self._app_cache.get(needle)
-            if entry is None:
-                entry = next(
-                    (v for k, v in self._app_cache.items() if needle in k), None
-                )
+        entry = self._lookup_cached_app(needle)
+        if entry is None and not cache_empty:
+            # Refresh once in case an app was installed recently
+            self._discover_all_apps(force_refresh=True)
+            entry = self._lookup_cached_app(needle)
+
         if entry is not None:
             _shell_execute_open(entry["launchTarget"])
-            return f"Launched Start Menu app {entry['name']}"
+            return f"Launched {entry.get('source', 'installed')} app {entry['name']}"
 
+        if errors:
+            raise RuntimeError(
+                f"Could not launch '{app_key}' ({'; '.join(errors)})."
+            )
         raise RuntimeError(
-            f"App '{app_key}' is neither allowlisted nor found in safe Start Menu shortcuts."
+            f"App '{app_key}' was not found in allowlist, Start Menu, Desktop, Registry, or Microsoft Store apps."
         )
+
+    def _open_file_safely(self, raw_path: str) -> str:
+        clean = (raw_path or "").strip().strip('"')
+        p = Path(clean).expanduser() if clean else None
+        is_dir = bool(p and p.is_dir())
+        ok, err = is_safe_open_file_path(clean, is_dir=is_dir, extra_excluded=self._extra_excluded)
+        if not ok:
+            raise RuntimeError(err)
+        if p is None or not p.exists():
+            raise RuntimeError(f"File or folder does not exist: {clean}")
+        resolved = p.resolve()
+        # Re-check resolved target so symlinks cannot bypass extension or credential blocks
+        ok_res, err_res = is_safe_open_file_path(
+            str(resolved), is_dir=resolved.is_dir(), extra_excluded=self._extra_excluded
+        )
+        if not ok_res:
+            raise RuntimeError(err_res)
+        _shell_execute_open(str(resolved))
+        kind = "folder" if resolved.is_dir() else "file"
+        return f"Opened {kind} (read/open-only): {resolved.name}"
 
     def _control_window(
         self,
@@ -1290,12 +1655,23 @@ class WindowsOsEngine:
 
     def execute_action(self, payload: dict[str, Any]) -> dict[str, Any]:
         t0 = time.perf_counter_ns()
-        clear_user_interrupt()
+        if should_clear_user_interrupt(payload):
+            clear_user_interrupt()
         if isinstance(payload.get("mode"), str):
             set_drive_monitoring(payload["mode"] == "drive")
         char_delay_ms, drag_steps, drag_step_ms = speed_profile(payload.get("speed"))
 
         act = str(payload.get("action") or "")
+        if act not in READ_ONLY_OS_ACTIONS:
+            self._invalidate_uia_cache()
+        if is_user_interrupted() and act not in READ_ONLY_OS_ACTIONS:
+            return {
+                "ok": False,
+                "engine": ENGINE_NAME,
+                "message": "Paused after operator interrupt. Give a new command to resume.",
+                "data": {"interrupted": True},
+                "durationUs": max(1, (time.perf_counter_ns() - t0) // 1000),
+            }
         active = self.active_window_info()
 
         if act == "list_windows":
@@ -1308,14 +1684,44 @@ class WindowsOsEngine:
                 "durationUs": max(1, (time.perf_counter_ns() - t0) // 1000),
             }
         if act == "list_apps":
-            apps = self._discover_start_menu_apps()
+            force_refresh = bool(payload.get("refresh", False))
+            apps = self._discover_all_apps(force_refresh=force_refresh)
+            sources: dict[str, int] = {}
+            for a in apps:
+                src = str(a.get("source") or "other")
+                sources[src] = sources.get(src, 0) + 1
             return {
                 "ok": True,
                 "engine": ENGINE_NAME,
-                "message": f"Discovered {len(apps)} installed Start Menu apps.",
-                "data": apps,
+                "message": f"Discovered {len(apps)} safe installed apps ({', '.join(f'{k}={v}' for k, v in sorted(sources.items())) or 'none'}).",
+                "data": {"count": len(apps), "sources": sources, "apps": apps},
                 "durationUs": max(1, (time.perf_counter_ns() - t0) // 1000),
             }
+        if act == "search_files":
+            try:
+                query = str(payload.get("query") or "")
+                root = payload.get("searchRoot") or payload.get("root")
+                max_results = int(payload.get("maxResults") or 40)
+                items = _search_files_readonly(
+                    query,
+                    root=str(root) if root else None,
+                    max_results=max_results,
+                    extra_excluded=self._extra_excluded,
+                )
+                return {
+                    "ok": True,
+                    "engine": ENGINE_NAME,
+                    "message": f"Found {len(items)} matching files/folders for '{query}' (read-only).",
+                    "data": {"query": query, "count": len(items), "items": items},
+                    "durationUs": max(1, (time.perf_counter_ns() - t0) // 1000),
+                }
+            except Exception as exc:
+                return {
+                    "ok": False,
+                    "engine": ENGINE_NAME,
+                    "message": str(exc),
+                    "durationUs": max(1, (time.perf_counter_ns() - t0) // 1000),
+                }
         if act == "system_info":
             info = _collect_system_telemetry(_enumerate_monitors())
             return {
@@ -1404,7 +1810,7 @@ class WindowsOsEngine:
                 send_key_vk(vk, True)
                 msg = f"Dispatched hardware media key {ma}"
             elif act == "set_volume":
-                lvl = clamp_volume_percent(int(payload.get("volumeLevel") or 50))
+                lvl = resolve_volume_level(payload.get("volumeLevel"))
                 _set_master_volume_percent(lvl)
                 msg = f"System master volume set to {lvl}%"
                 data = {"level": lvl}
@@ -1655,14 +2061,15 @@ class WindowsOsEngine:
                         height=cap_h,
                     )
                     _move_cursor(px, py)
-                dx = payload.get("dx")
-                if dx:
-                    delta_x = 120 if int(dx) > 0 else -120
-                    send_mouse_flags(MOUSEEVENTF_HWHEEL, delta_x)
-                dy = int(payload.get("dy") if payload.get("dy") is not None else 240)
-                wheel = -120 if dy > 0 else 120
-                send_mouse_flags(MOUSEEVENTF_WHEEL, wheel)
-                msg = f"Scrolled wheel delta {wheel}"
+                wheel_x, wheel_y = resolve_scroll_deltas(payload.get("dx"), payload.get("dy"))
+                if wheel_x != 0:
+                    send_mouse_flags(MOUSEEVENTF_HWHEEL, wheel_x)
+                if wheel_y != 0:
+                    send_mouse_flags(MOUSEEVENTF_WHEEL, wheel_y)
+                if wheel_x == 0 and wheel_y == 0:
+                    msg = "No scroll emitted (dx=0, dy=0)"
+                else:
+                    msg = f"Scrolled wheel (dx={wheel_x}, dy={wheel_y})"
             elif act in ("type", "type_text"):
                 if self._focused_element_is_password():
                     raise RuntimeError(
@@ -1677,6 +2084,10 @@ class WindowsOsEngine:
                     )
             elif act == "hotkey":
                 raw_keys = payload.get("keys") if isinstance(payload.get("keys"), list) else payload.get("key")
+                if is_paste_hotkey(raw_keys) and self._focused_element_is_password():
+                    raise RuntimeError(
+                        "Blocked clipboard paste hotkey into a password field."
+                    )
                 vks = parse_hotkey_vks(raw_keys)
                 if not vks:
                     raise RuntimeError(f"Unknown hotkey: {raw_keys}")
@@ -1688,6 +2099,10 @@ class WindowsOsEngine:
                 msg = f"Pressed hotkey {label}"
             elif act in ("press", "press_key"):
                 raw = str(payload.get("key") or "")
+                if is_paste_hotkey(raw) and self._focused_element_is_password():
+                    raise RuntimeError(
+                        "Blocked clipboard paste hotkey into a password field."
+                    )
                 vks = parse_hotkey_vks(raw)
                 if not vks:
                     raise RuntimeError(f"Unknown key: {raw}")
@@ -1713,6 +2128,9 @@ class WindowsOsEngine:
             elif act == "open_app":
                 app_key = str(payload.get("app") or payload.get("appName") or "")
                 msg = self._launch_app_safely(app_key)
+            elif act == "open_file":
+                raw_path = str(payload.get("filePath") or payload.get("path") or "")
+                msg = self._open_file_safely(raw_path)
             elif act == "open_url":
                 url = str(payload.get("url") or "").strip()
                 if not is_safe_http_url(url):

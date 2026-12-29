@@ -913,6 +913,7 @@ export function verifyActionOutcome(opts: {
     action.action === 'extract_content' ||
     action.action === 'list_windows' ||
     action.action === 'list_apps' ||
+    action.action === 'search_files' ||
     action.action === 'system_info' ||
     action.action === 'clipboard_read' ||
     action.action === 'clipboard_write' ||

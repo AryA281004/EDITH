@@ -241,6 +241,170 @@ def resolve_allowlisted_app(name: str) -> Optional[str]:
     return ALLOWLIST_APPS.get((name or "").strip().lower())
 
 
+BLOCKED_FILE_EXTENSIONS: frozenset[str] = frozenset(
+    {
+        ".exe",
+        ".msi",
+        ".msp",
+        ".bat",
+        ".cmd",
+        ".ps1",
+        ".psm1",
+        ".vbs",
+        ".vbe",
+        ".js",
+        ".jse",
+        ".wsf",
+        ".wsh",
+        ".hta",
+        ".reg",
+        ".scr",
+        ".com",
+        ".pif",
+        ".cpl",
+        ".lnk",
+        ".msc",
+        ".jar",
+    }
+)
+
+BLOCKED_DIR_NAMES: frozenset[str] = frozenset(
+    {
+        ".ssh",
+        ".gnupg",
+        ".aws",
+        ".azure",
+        ".kube",
+        ".git",
+        "node_modules",
+        "__pycache__",
+        "venv",
+        ".venv",
+        "windows",
+        "system32",
+        "syswow64",
+        "program files",
+        "program files (x86)",
+        "programdata",
+        "appdata",
+        "$recycle.bin",
+        "system volume information",
+    }
+)
+
+SENSITIVE_FILE_PATTERNS: tuple[str, ...] = (
+    ".env",
+    "id_rsa",
+    "id_ed25519",
+    "id_ecdsa",
+    "id_dsa",
+    "authorized_keys",
+    "known_hosts",
+    "credentials",
+    "login data",
+    "cookies",
+    "web data",
+    "keychain",
+    "wallet.dat",
+    ".pem",
+    ".key",
+    ".pfx",
+    ".p12",
+    ".kdbx",
+)
+
+_SHELL_META_RE = re.compile(r"[;&|`$><\r\n\x00]")
+_APPS_FOLDER_ID_RE = re.compile(r"^[A-Za-z0-9._! -]{2,180}$")
+
+
+def is_sensitive_path(
+    raw_path: str, extra_excluded: Optional[Iterable[str]] = None
+) -> bool:
+    """Return True if a path references credential stores, secrets, or excluded apps."""
+    norm = (raw_path or "").replace("/", "\\").strip().lower()
+    if not norm:
+        return False
+    parts = [p for p in norm.split("\\") if p]
+    if not parts:
+        return False
+    name = parts[-1]
+    if is_excluded_app(norm, extra_excluded):
+        return True
+    for part in parts:
+        if part in (".ssh", ".gnupg", ".aws", ".azure", ".kube"):
+            return True
+    for pat in SENSITIVE_FILE_PATTERNS:
+        if pat.startswith("."):
+            if name == pat or name.startswith(pat + ".") or name.endswith(pat):
+                return True
+        elif pat in name:
+            return True
+    # Block browser credential profiles even if reached explicitly
+    if ("chrome\\user data" in norm or "edge\\user data" in norm or "firefox\\profiles" in norm):
+        return True
+    return False
+
+
+def is_safe_open_file_path(
+    raw_path: str,
+    *,
+    is_dir: bool = False,
+    extra_excluded: Optional[Iterable[str]] = None,
+) -> tuple[bool, str]:
+    """Validate that a local file or folder path is safe for read/open-only access."""
+    clean = (raw_path or "").strip()
+    if not clean:
+        return (False, "File or folder path is required.")
+    if "\x00" in clean or "\r" in clean or "\n" in clean:
+        return (False, "Path contains invalid control characters.")
+    if len(clean) > 512:
+        return (False, "Path exceeds maximum allowed length.")
+    # Reject UNC network shares (\\server\share) and device paths (\\.\)
+    norm_slashes = clean.replace("/", "\\")
+    if norm_slashes.startswith("\\\\"):
+        return (False, "Network UNC and device paths are blocked for safety.")
+    if is_sensitive_path(clean, extra_excluded):
+        return (False, "Blocked sensitive credential or excluded app path.")
+    if not is_dir:
+        dot_idx = norm_slashes.rfind(".")
+        slash_idx = norm_slashes.rfind("\\")
+        if dot_idx > slash_idx:
+            ext = norm_slashes[dot_idx:].lower()
+            if ext in BLOCKED_FILE_EXTENSIONS:
+                return (
+                    False,
+                    f"Blocked executable/script file type '{ext}' in open_file. Use app launch for installed apps.",
+                )
+    return (True, "")
+
+
+def is_safe_app_name_for_open(
+    raw_name: str, extra_excluded: Optional[Iterable[str]] = None
+) -> tuple[bool, str]:
+    """Validate an application name before safe open-only discovery/launch."""
+    clean = (raw_name or "").strip()
+    if not clean:
+        return (False, "Application name is required.")
+    if len(clean) > 80:
+        return (False, "Application name exceeds 80 characters.")
+    if _SHELL_META_RE.search(clean) or "/" in clean or "\\" in clean or ".." in clean:
+        return (False, "Application name contains disallowed path or shell characters.")
+    lower = clean.lower()
+    if "uninstall" in lower or "regedit" in lower:
+        return (False, f"Blocked dangerous utility '{clean}'.")
+    if is_excluded_app(lower, extra_excluded):
+        return (False, f"App '{clean}' is excluded for credential safety.")
+    return (True, "")
+
+
+def is_safe_apps_folder_id(app_id: str) -> bool:
+    """Validate a Windows AppUserModelID before launching via shell:AppsFolder."""
+    clean = (app_id or "").strip()
+    if not clean or ".." in clean or "/" in clean or "\\" in clean:
+        return False
+    return bool(_APPS_FOLDER_ID_RE.match(clean))
+
+
 def sanitize_shortcut_name(
     raw_name: str, extra_excluded: Optional[Iterable[str]] = None
 ) -> Optional[str]:
@@ -266,6 +430,81 @@ def map_media_virtual_key(action: str) -> Optional[int]:
 
 def clamp_volume_percent(level: int) -> int:
     return max(0, min(100, int(level)))
+
+
+def resolve_volume_level(raw_level: Any, default: int = 50) -> int:
+    """Resolve volumeLevel without treating 0 as falsy."""
+    if raw_level is None or raw_level == "":
+        return clamp_volume_percent(default)
+    return clamp_volume_percent(int(raw_level))
+
+
+def resolve_scroll_deltas(dx: Any, dy: Any, default_dy: int = 240) -> tuple[int, int]:
+    """Return (wheel_x, wheel_y) Win32 wheel deltas; 0 means do not emit that axis.
+
+    - Horizontal-only scroll (dx set, dy None) returns (wheel_x, 0) instead of also scrolling down.
+    - Explicit dy=0 returns wheel_y=0 instead of scrolling up.
+    - Both omitted defaults to vertical scroll down by default_dy.
+    """
+    has_dx = dx is not None
+    has_dy = dy is not None
+    dx_val = int(dx) if has_dx else 0
+    if not has_dx and not has_dy:
+        dy_val = int(default_dy)
+    else:
+        dy_val = int(dy) if has_dy else 0
+    wheel_x = 0 if dx_val == 0 else (120 if dx_val > 0 else -120)
+    wheel_y = 0 if dy_val == 0 else (-120 if dy_val > 0 else 120)
+    return (wheel_x, wheel_y)
+
+
+def is_paste_hotkey(keys_or_str: Any) -> bool:
+    """Return True when a hotkey chord pastes from clipboard (Ctrl+V, Ctrl+Shift+V, Shift+Insert)."""
+    if isinstance(keys_or_str, (list, tuple)):
+        tokens = [str(p).strip().lower() for p in keys_or_str if str(p).strip()]
+    else:
+        raw = str(keys_or_str or "").strip().lower()
+        tokens = [p.strip() for p in raw.split("+") if p.strip()]
+    norm = set()
+    for tok in tokens:
+        if tok in ("control", "ctrl", "rctrl"):
+            norm.add("ctrl")
+        elif tok in ("rshift", "shift"):
+            norm.add("shift")
+        elif tok in ("ralt", "alt"):
+            norm.add("alt")
+        elif tok in ("ins", "insert"):
+            norm.add("insert")
+        else:
+            norm.add(tok)
+    if "ctrl" in norm and "v" in norm:
+        return True
+    if "shift" in norm and "insert" in norm:
+        return True
+    return False
+
+
+READ_ONLY_OS_ACTIONS: frozenset[str] = frozenset(
+    {
+        "list_windows",
+        "list_apps",
+        "search_files",
+        "system_info",
+        "get_volume",
+        "clipboard_read",
+    }
+)
+
+
+def should_clear_user_interrupt(payload: Optional[dict[str, Any]]) -> bool:
+    """Only clear the operator interrupt latch when a genuinely new task/command begins."""
+    if not isinstance(payload, dict):
+        return False
+    return bool(
+        payload.get("newTask")
+        or payload.get("clearInterrupt")
+        or payload.get("resetInterrupt")
+    )
 
 
 def normalize_box(
@@ -504,6 +743,30 @@ class DoubleEscTracker:
             return True
         self.last_esc_ms = now_ms
         return False
+
+
+HOLD_TO_TALK_VK_DEFAULT = 0x77  # VK_F8
+
+
+@dataclass
+class HoldToTalkTracker:
+    """Tracks physical keydown/keyup edges for hold-to-talk, ignoring OS key auto-repeat."""
+
+    hotkey_vk: int = HOLD_TO_TALK_VK_DEFAULT
+    active: bool = False
+
+    def handle_key_event(self, vk_code: int, is_key_up: bool, *, injected: bool = False) -> Optional[str]:
+        if injected or int(vk_code) != int(self.hotkey_vk):
+            return None
+        if not is_key_up:
+            if self.active:
+                return None
+            self.active = True
+            return "start"
+        if self.active:
+            self.active = False
+            return "end"
+        return None
 
 
 def clip_rect_dict(x: int, y: int, w: int, h: int) -> dict[str, int]:

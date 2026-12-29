@@ -23,7 +23,11 @@ from protocol import (
     fnv1a_64_hex,
     is_excluded_app,
     is_extended_virtual_key,
+    is_safe_app_name_for_open,
+    is_safe_apps_folder_id,
     is_safe_http_url,
+    is_safe_open_file_path,
+    is_sensitive_path,
     map_media_virtual_key,
     map_virtual_key,
     normalize_box,
@@ -251,6 +255,129 @@ class ProtocolUnitTests(unittest.TestCase):
         self.assertTrue(lines[3]["result"]["ok"])
         self.assertEqual(lines[4]["id"], "r4")
         self.assertTrue(lines[4]["result"]["ok"])
+
+    def test_open_only_file_and_app_safety(self) -> None:
+        import tempfile  # noqa: PLC0415
+
+        # Safe documents and folders pass open-only validation
+        self.assertTrue(is_safe_open_file_path(r"C:\Users\me\Documents\report.pdf")[0])
+        self.assertTrue(is_safe_open_file_path(r"C:\Users\me\Pictures\photo.png")[0])
+        self.assertTrue(is_safe_open_file_path(r"C:\Users\me\Downloads", is_dir=True)[0])
+
+        # Executables, scripts, registry files, UNC paths, and sensitive paths are blocked
+        for bad in (
+            r"C:\Users\me\Downloads\installer.exe",
+            r"C:\Users\me\Downloads\setup.msi",
+            r"C:\Users\me\Desktop\script.ps1",
+            r"C:\Users\me\Desktop\run.bat",
+            r"C:\Users\me\Desktop\hack.reg",
+            r"\\server\share\doc.pdf",
+            r"C:\Users\me\.ssh\id_rsa",
+            r"C:\Users\me\.ssh",
+            r"C:\Users\me\project\.env",
+            r"C:\Users\me\AppData\Local\Google\Chrome\User Data\Default\Login Data",
+            r"C:\Users\me\vault.kdbx",
+        ):
+            self.assertFalse(is_safe_open_file_path(bad)[0], f"Expected blocked: {bad}")
+
+        self.assertTrue(is_sensitive_path(r"C:\Users\me\.aws\credentials"))
+        self.assertTrue(is_safe_apps_folder_id("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"))
+        self.assertFalse(is_safe_apps_folder_id("..\\bad!app"))
+        self.assertFalse(is_safe_apps_folder_id("bad;whoami"))
+
+        self.assertTrue(is_safe_app_name_for_open("WhatsApp")[0])
+        self.assertTrue(is_safe_app_name_for_open("Spotify")[0])
+        self.assertTrue(is_safe_app_name_for_open("Blender 4.2")[0])
+        self.assertFalse(is_safe_app_name_for_open("1Password")[0])
+        self.assertFalse(is_safe_app_name_for_open("Uninstall Spotify")[0])
+        self.assertFalse(is_safe_app_name_for_open("cmd; whoami")[0])
+        self.assertFalse(is_safe_app_name_for_open("regedit")[0])
+
+        # Real read-only search inside a temporary folder skips sensitive/blocked entries
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "report_q4.pdf").write_text("ok", encoding="utf-8")
+            (root / ".env").write_text("SECRET=1", encoding="utf-8")
+            ssh_dir = root / ".ssh"
+            ssh_dir.mkdir()
+            (ssh_dir / "report_secret.txt").write_text("nope", encoding="utf-8")
+            nm_dir = root / "node_modules"
+            nm_dir.mkdir()
+            (nm_dir / "report_pkg.js").write_text("nope", encoding="utf-8")
+
+            backend = EdithDesktopBackend(dry_run=True)
+            res = backend.search_files("report", root=str(root))
+            self.assertTrue(res.ok)
+            self.assertFalse(res.dry_run)
+            names = [item["name"] for item in res.data["items"]]
+            self.assertEqual(names, ["report_q4.pdf"])
+
+            # Blocked executable rejected even in dry-run
+            bad_open = backend.open_file(str(root / "bad.ps1"))
+            self.assertFalse(bad_open.ok)
+
+            # Safe file passes dry-run preview
+            ok_open = backend.open_file(str(root / "report_q4.pdf"))
+            self.assertTrue(ok_open.ok)
+            self.assertTrue(ok_open.dry_run)
+
+    def test_phase0_bugfix_helpers(self) -> None:
+        from protocol import (  # noqa: PLC0415
+            is_paste_hotkey,
+            resolve_scroll_deltas,
+            resolve_volume_level,
+            should_clear_user_interrupt,
+        )
+
+        # volume 0 must remain 0 (not 50)
+        self.assertEqual(resolve_volume_level(0), 0)
+        self.assertEqual(resolve_volume_level("0"), 0)
+        self.assertEqual(resolve_volume_level(None), 50)
+        self.assertEqual(resolve_volume_level(""), 50)
+        self.assertEqual(resolve_volume_level(125), 100)
+        self.assertEqual(resolve_volume_level(-10), 0)
+
+        # horizontal-only scroll must not also scroll down
+        self.assertEqual(resolve_scroll_deltas(120, None), (120, 0))
+        self.assertEqual(resolve_scroll_deltas(-120, None), (-120, 0))
+        # dy=0 must NOT scroll up
+        self.assertEqual(resolve_scroll_deltas(None, 0), (0, 0))
+        self.assertEqual(resolve_scroll_deltas(0, 0), (0, 0))
+        self.assertEqual(resolve_scroll_deltas(50, 0), (120, 0))
+        # both omitted defaults to scroll down
+        self.assertEqual(resolve_scroll_deltas(None, None), (0, -120))
+        # explicit vertical directions
+        self.assertEqual(resolve_scroll_deltas(None, 100), (0, -120))
+        self.assertEqual(resolve_scroll_deltas(None, -100), (0, 120))
+
+        # paste hotkeys blocked in password fields
+        self.assertTrue(is_paste_hotkey(["Control", "v"]))
+        self.assertTrue(is_paste_hotkey("Ctrl+V"))
+        self.assertTrue(is_paste_hotkey("Ctrl+Shift+V"))
+        self.assertTrue(is_paste_hotkey(["Shift", "Insert"]))
+        self.assertTrue(is_paste_hotkey("shift+ins"))
+        self.assertFalse(is_paste_hotkey("Ctrl+C"))
+        self.assertFalse(is_paste_hotkey("Ctrl+A"))
+        self.assertFalse(is_paste_hotkey("Enter"))
+
+        # interrupt latch clears only for explicit new task/command
+        self.assertFalse(should_clear_user_interrupt(None))
+        self.assertFalse(should_clear_user_interrupt({}))
+        self.assertFalse(should_clear_user_interrupt({"action": "click"}))
+        self.assertTrue(should_clear_user_interrupt({"newTask": True}))
+        self.assertTrue(should_clear_user_interrupt({"clearInterrupt": True}))
+        self.assertTrue(should_clear_user_interrupt({"resetInterrupt": True}))
+
+    def test_hold_to_talk_tracker(self) -> None:
+        from protocol import HOLD_TO_TALK_VK_DEFAULT, HoldToTalkTracker  # noqa: PLC0415
+
+        ptt = HoldToTalkTracker()
+        self.assertIsNone(ptt.handle_key_event(0x41, False))  # wrong key
+        self.assertIsNone(ptt.handle_key_event(HOLD_TO_TALK_VK_DEFAULT, False, injected=True))
+        self.assertEqual(ptt.handle_key_event(HOLD_TO_TALK_VK_DEFAULT, False), "start")
+        self.assertIsNone(ptt.handle_key_event(HOLD_TO_TALK_VK_DEFAULT, False))  # auto-repeat ignored
+        self.assertEqual(ptt.handle_key_event(HOLD_TO_TALK_VK_DEFAULT, True), "end")
+        self.assertIsNone(ptt.handle_key_event(HOLD_TO_TALK_VK_DEFAULT, True))  # duplicate keyup ignored
 
 
 if __name__ == "__main__":

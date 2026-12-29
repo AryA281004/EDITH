@@ -333,9 +333,41 @@ export function DesktopLauncherPage() {
     [stopSession],
   );
 
-  // Listen for global Electron launcher triggers (Ctrl+Shift+Space / Ctrl+Shift+V)
+  // Listen for global Electron launcher triggers (Ctrl+Shift+Space / Ctrl+Shift+V / F8 hold-to-talk)
+  const pttHeldRef = useRef(false);
   useEffect(() => {
     const unsub = window.edithDesktop?.onLauncherTrigger?.((ev) => {
+      if (ev.action === 'ptt_start') {
+        pttHeldRef.current = true;
+        setStatusLine('Hold-to-talk active (F8) — speaking…');
+        if (
+          liveStateRef.current === 'disconnected' ||
+          liveStateRef.current === 'error' ||
+          liveStateRef.current === 'blocked'
+        ) {
+          void startOrToggleLive();
+        }
+        return;
+      }
+      if (ev.action === 'ptt_end') {
+        if (!pttHeldRef.current) return;
+        pttHeldRef.current = false;
+        setStatusLine('Released F8 — processing…');
+        // Stop mic tracks after release so the utterance commits immediately
+        if (micStreamRef.current) {
+          micStreamRef.current.getTracks().forEach((t) => {
+            t.enabled = false;
+          });
+          setMicActive(false);
+          window.setTimeout(() => {
+            if (!pttHeldRef.current && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+              // Keep session open briefly for reply, then let user tap/hold again
+              setStatusLine('Hold F8 to speak · Ctrl+Shift+Space for bar');
+            }
+          }, 250);
+        }
+        return;
+      }
       inputRef.current?.focus();
       if (ev.action === 'toggle_live') {
         void startOrToggleLive();
@@ -605,6 +637,54 @@ export function DesktopLauncherPage() {
             <span>Send</span>
           </button>
         </form>
+
+        {(mode === 'dry_run' || !consentGranted) && !pendingApproval && (
+          <div
+            className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl border text-[11px]"
+            style={{ background: 'rgba(245, 158, 11, 0.08)', borderColor: 'rgba(245, 158, 11, 0.35)' }}
+          >
+            <div className="flex items-center gap-1.5 min-w-0 text-amber-200/95">
+              <ShieldAlert size={12} className="shrink-0 text-amber-400" />
+              <span className="truncate">
+                {mode === 'dry_run' && !consentGranted
+                  ? 'Dry-Run (no real clicks) · Screen vision off'
+                  : mode === 'dry_run'
+                    ? 'Dry-Run mode — actions are simulated only'
+                    : 'Screen vision off — agent cannot see live frames'}
+              </span>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              {mode === 'dry_run' && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setMode('drive');
+                    setStatusLine('Mode switched to Live Drive');
+                    await fetch('/api/computer/policy', {
+                      method: 'PUT',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ mode: 'drive' }),
+                    }).catch(() => {});
+                  }}
+                  className="px-2 py-0.5 rounded-lg font-semibold border cursor-pointer"
+                  style={{ borderColor: 'rgba(56,189,248,0.5)', background: 'rgba(56,189,248,0.16)', color: '#7dd3fc' }}
+                >
+                  Enable Drive
+                </button>
+              )}
+              {!consentGranted && (
+                <button
+                  type="button"
+                  onClick={() => void handleToggleConsent()}
+                  className="px-2 py-0.5 rounded-lg font-semibold border cursor-pointer"
+                  style={{ borderColor: 'rgba(52,211,153,0.5)', background: 'rgba(52,211,153,0.14)', color: '#6ee7b7' }}
+                >
+                  Enable Vision
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         {pendingApproval ? (
           <div

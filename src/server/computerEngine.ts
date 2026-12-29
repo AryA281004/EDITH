@@ -433,6 +433,7 @@ class ComputerUseEngine {
       observationMs?: number;
       transportMs?: number;
       epoch?: number;
+      newTask?: boolean;
     },
   ): Promise<ComputerStepRecord> {
     const tStart = Date.now();
@@ -551,6 +552,23 @@ class ComputerUseEngine {
       });
     }
     if (action.action === 'done') {
+      const lastActionStep = [...session.steps].reverse().find(
+        (s) => s.action && !['done', 'say', 'note', 'point', 'observe', 'wait', 'list_windows', 'list_apps', 'search_files', 'system_info'].includes(s.action.action),
+      );
+      if (lastActionStep && (lastActionStep.status === 'error' || lastActionStep.verification?.verified === false)) {
+        const denyMsg = `Not done yet: last action "${lastActionStep.summary}" was not confirmed by a fresh screen observation.`;
+        session.statusMessage = denyMsg;
+        return this.recordStep(session, {
+          phase: 'verify',
+          status: 'retried',
+          mode: policy.mode,
+          summary: denyMsg,
+          action,
+          safety,
+          execution: { ok: false, adapter, message: denyMsg, durationMs: Date.now() - tStart },
+          durationMs: Date.now() - tStart,
+        });
+      }
       const summary = sanitizeScreenText(action.text || 'Task completed').text;
       session.phase = 'completed';
       session.finalSummary = summary;
@@ -646,6 +664,10 @@ class ComputerUseEngine {
           cursor: overlayCursor,
         },
       );
+      if (overlayCursor) {
+        const glideMs = policy.executionSpeed === 'fast' ? 35 : policy.executionSpeed === 'slow' ? 140 : 80;
+        await new Promise((r) => setTimeout(r, glideMs));
+      }
     }
 
     if (opts?.epoch !== undefined && opts.epoch !== this.executionEpoch) {
@@ -664,7 +686,13 @@ class ComputerUseEngine {
     const tDisp0 = Date.now();
     let execRes: ExecutionResult;
     if (adapter === 'windows_companion') {
-      execRes = await windowsCompanionBridge.sendAction(action, safety.simulateOnly, policy.mode, policy.executionSpeed);
+      execRes = await windowsCompanionBridge.sendAction(
+        action,
+        safety.simulateOnly,
+        policy.mode,
+        policy.executionSpeed,
+        opts?.newTask,
+      );
     } else if (adapter === 'screen_observer') {
       execRes = {
         ok: true,
@@ -683,7 +711,7 @@ class ComputerUseEngine {
 
     if (execRes.data?.text && typeof execRes.data.text === 'string') {
       session.extractedData = execRes.data.text;
-    } else if (execRes.data && (action.action === 'list_windows' || action.action === 'list_apps' || action.action === 'system_info')) {
+    } else if (execRes.data && (action.action === 'list_windows' || action.action === 'list_apps' || action.action === 'search_files' || action.action === 'system_info')) {
       session.extractedData = JSON.stringify(execRes.data, null, 2);
     }
 
@@ -709,25 +737,35 @@ class ComputerUseEngine {
       executionOk: execRes.ok,
       simulated: execRes.simulated,
     });
+    const verifyMs = Math.max(0, Date.now() - tResp0 - appResponseMs);
 
     const totalMs = Date.now() - tStart;
+    const planMs = opts?.inferenceMs ?? 0;
     const latency: LatencyBreakdown = {
       id: `lat-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       ts: Date.now(),
       command: action.rawCommand || formatActionCommand(action),
       observationMs,
       transportMs: opts?.transportMs ?? 0,
-      inferenceMs: opts?.inferenceMs ?? 0,
+      inferenceMs: planMs,
       safetyMs,
       dispatchMs,
       appResponseMs,
       feedbackMs: Math.max(
         0,
-        totalMs - (observationMs + (opts?.transportMs ?? 0) + (opts?.inferenceMs ?? 0) + safetyMs + dispatchMs + appResponseMs),
+        totalMs - (observationMs + (opts?.transportMs ?? 0) + planMs + safetyMs + dispatchMs + appResponseMs),
       ),
       totalMs,
       instant: Boolean(action.fromInstantCommand),
+      hearMs: opts?.transportMs ?? 0,
+      planMs,
+      actMs: dispatchMs,
+      settleMs: appResponseMs,
+      verifyMs,
     };
+    console.info(
+      `[EDITH-TIMING] ${latency.command} | hear=${latency.hearMs}ms plan=${latency.planMs}ms act=${latency.actMs}ms settle=${latency.settleMs}ms verify=${latency.verifyMs}ms total=${latency.totalMs}ms${latency.instant ? ' (INSTANT)' : ''}`,
+    );
     this.recordLatency(latency);
 
     session.actionCount += 1;
@@ -773,14 +811,14 @@ class ComputerUseEngine {
     if (!parsed) {
       return { handled: false, instant: false, reason: 'Command requires LLM planner reasoning.' };
     }
-    const step = await this.executeSingleAction(parsed, { adapter, inferenceMs: 0 });
+    const step = await this.executeSingleAction(parsed, { adapter, inferenceMs: 0, newTask: true });
     return { handled: true, instant: true, step };
   }
 
   async handleApprovedAction(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
     const actionPayload = payload.action;
     if (!actionPayload) return { ok: false, error: 'Missing computer action payload.' };
-    const step = await this.executeSingleAction(actionPayload, { skipApproval: true });
+    const step = await this.executeSingleAction(actionPayload, { skipApproval: true, newTask: true });
     if (this.session) {
       this.session.pendingApprovalId = null;
       this.session.pendingApprovalDescription = null;
@@ -916,26 +954,33 @@ class ComputerUseEngine {
           .map((st) => `[${st.status}] ${st.rawCommand || st.action?.action || st.phase}: ${st.summary}`);
 
         const parser = new StreamingCommandParser();
-        const execQueue: Promise<void>[] = [];
+        let chainPromise: Promise<void> = Promise.resolve();
         let stopAfterTurn = false;
+        let stopBatchForFailure = false;
         const infT0 = Date.now();
         let firstLineDispatchedAt: number | null = null;
 
         const dispatchParsed = (cmd: ComputerActionRequest) => {
-          if (signal.aborted || this.emergencyStopped || this.pauseRequested || stopAfterTurn) return;
+          if (signal.aborted || this.emergencyStopped || this.pauseRequested || stopAfterTurn || stopBatchForFailure) return;
           if (firstLineDispatchedAt === null) firstLineDispatchedAt = Date.now();
           eventBus.publish('computer_stream_command', { sessionId: session.id, command: cmd.rawCommand || formatActionCommand(cmd) }, 'computer');
 
-          const p = this.executeSingleAction(cmd, {
-            adapter: session.adapter,
-            inferenceMs: firstLineDispatchedAt - infT0,
-            observationMs,
-          }).then((step) => {
+          // Serialize steps while still dispatching the very first complete command immediately on stream arrival.
+          chainPromise = chainPromise.then(async () => {
+            if (signal.aborted || this.emergencyStopped || this.pauseRequested || stopAfterTurn || stopBatchForFailure) return;
+            const step = await this.executeSingleAction(cmd, {
+              adapter: session.adapter,
+              inferenceMs: firstLineDispatchedAt !== null ? firstLineDispatchedAt - infT0 : 0,
+              observationMs,
+              newTask: session.actionCount === 0,
+            });
             if (cmd.action === 'done' || step.status === 'awaiting_approval' || step.status === 'blocked') {
               stopAfterTurn = true;
+            } else if (step.status === 'error' || step.verification?.verified === false) {
+              // Readback failed — drop the rest of the batch and replan from the fresh observation.
+              stopBatchForFailure = true;
             }
           });
-          execQueue.push(p);
         };
 
         const streamRes = await streamPlanCommands({
@@ -955,7 +1000,7 @@ class ComputerUseEngine {
 
         session.activePlannerModel = `${streamRes.provider}:${streamRes.model}`;
         for (const cmd of parser.flush()) dispatchParsed(cmd);
-        for (const p of execQueue) await p;
+        await chainPromise;
 
         const currentPhase: string = session.phase;
         if (currentPhase === 'completed' || currentPhase === 'awaiting_approval' || currentPhase === 'stopped') {
@@ -971,7 +1016,7 @@ class ComputerUseEngine {
           break;
         }
 
-        const stuckCheck = detectStuckActionLoop(session.steps, 3);
+        const stuckCheck = detectStuckActionLoop(session.steps, 2);
         if (stuckCheck.stuck) {
           session.phase = 'paused';
           session.statusMessage = stuckCheck.reason || 'Paused: repeated actions produced no screen progress.';
@@ -983,10 +1028,17 @@ class ComputerUseEngine {
           break;
         }
 
+        if (stopBatchForFailure) {
+          // Force replan from fresh screen instead of claiming task completion.
+          session.statusMessage = 'Previous step did not verify — replanning from fresh screen…';
+          continue;
+        }
+
+        const freshDoneObs = await this.observe({ adapter: session.adapter, includeScreenshot: true }).catch(() => obs);
         const doneCheck = await evaluateFastDecision({
           policy: this.getPolicy(),
           kind: 'is_task_complete',
-          context: `Task: ${session.task}\nRecent steps:\n${recentHistory.join('\n')}\nScreen URL: ${obs.url || ''}\nTitle: ${obs.title || ''}`,
+          context: `Task: ${session.task}\nRecent steps:\n${recentHistory.join('\n')}\nActive app: ${freshDoneObs.activeApp?.appName || ''}\nScreen URL: ${freshDoneObs.url || ''}\nTitle: ${freshDoneObs.title || ''}`,
         });
         session.activeDecisionModel = `${doneCheck.provider}:${doneCheck.model}`;
         if (doneCheck.answer && doneCheck.confidence >= 0.85) {

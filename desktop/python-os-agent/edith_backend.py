@@ -55,7 +55,9 @@ from protocol import (  # noqa: E402
     clamp_volume_percent,
     compute_snap_rect,
     is_excluded_app,
+    is_safe_app_name_for_open,
     is_safe_http_url,
+    is_safe_open_file_path,
     redact_sensitive_text,
     requires_approval,
     speed_profile,
@@ -75,6 +77,7 @@ READ_ONLY_ACTIONS: frozenset[str] = frozenset(
         "observe",
         "list_windows",
         "list_apps",
+        "search_files",
         "system_info",
         "clipboard_read",
         "get_volume",
@@ -283,18 +286,63 @@ class EdithDesktopBackend:
                     dry_run=effective_dry_run,
                 )
 
-        # Enforce excluded-app safety for app launch and window filter
+        # Enforce safe open-only app launch validation (even in dry-run)
         if act == "open_app":
             app_name = str(body.get("app") or body.get("appName") or "")
-            if is_excluded_app(app_name, extra_excluded):
+            ok_app, err_app = is_safe_app_name_for_open(app_name, extra_excluded)
+            if not ok_app:
                 return ActionResult(
                     ok=False,
                     action=act,
                     engine=self._engine_name,
-                    message=f"Blocked launch of excluded credential manager '{app_name}'.",
+                    message=err_app,
                     duration_us=_elapsed_us(t0),
                     dry_run=effective_dry_run,
                 )
+
+        # Enforce read/open-only safety for file/folder opening (even in dry-run)
+        if act == "open_file":
+            raw_path = str(body.get("filePath") or body.get("path") or "").strip().strip('"')
+            p_check = Path(raw_path).expanduser() if raw_path else None
+            is_dir = bool(p_check and p_check.is_dir())
+            ok_file, err_file = is_safe_open_file_path(
+                raw_path, is_dir=is_dir, extra_excluded=extra_excluded
+            )
+            if not ok_file:
+                return ActionResult(
+                    ok=False,
+                    action=act,
+                    engine=self._engine_name,
+                    message=err_file,
+                    duration_us=_elapsed_us(t0),
+                    dry_run=effective_dry_run,
+                )
+
+        if act == "search_files":
+            query = str(body.get("query") or "").strip()
+            if not query:
+                return ActionResult(
+                    ok=False,
+                    action=act,
+                    engine=self._engine_name,
+                    message="Search query is required.",
+                    duration_us=_elapsed_us(t0),
+                    dry_run=False,
+                )
+            root_val = body.get("searchRoot") or body.get("root")
+            if root_val:
+                ok_root, err_root = is_safe_open_file_path(
+                    str(root_val), is_dir=True, extra_excluded=extra_excluded
+                )
+                if not ok_root:
+                    return ActionResult(
+                        ok=False,
+                        action=act,
+                        engine=self._engine_name,
+                        message=err_root,
+                        duration_us=_elapsed_us(t0),
+                        dry_run=False,
+                    )
 
         if act == "clipboard_write":
             _, has_secret = redact_sensitive_text(str(body.get("text") or ""))
@@ -422,8 +470,26 @@ class EdithDesktopBackend:
     def system_info(self) -> ActionResult:
         return self.dispatch("system_info")
 
-    def list_apps(self) -> ActionResult:
-        return self.dispatch("list_apps")
+    def list_apps(self, *, refresh: bool = False) -> ActionResult:
+        return self.dispatch("list_apps", {"refresh": bool(refresh)})
+
+    def search_files(
+        self,
+        query: str,
+        *,
+        root: Optional[str] = None,
+        max_results: int = 40,
+    ) -> ActionResult:
+        payload: dict[str, Any] = {
+            "query": str(query),
+            "maxResults": max(1, min(100, int(max_results))),
+        }
+        if root:
+            payload["searchRoot"] = str(root)
+        return self.dispatch("search_files", payload)
+
+    def open_file(self, path: str, *, force_dry_run: Optional[bool] = None) -> ActionResult:
+        return self.dispatch("open_file", {"filePath": str(path)}, force_dry_run=force_dry_run)
 
     def clipboard_read(self) -> ActionResult:
         return self.dispatch("clipboard_read")
@@ -760,7 +826,7 @@ class EdithServerClient:
         return self._request("GET", "/api/computer/status")
 
     def send_command(self, text: str) -> dict[str, Any]:
-        return self._request("POST", "/api/computer/command", {"text": text})
+        return self._request("POST", "/api/computer/command", {"command": text})
 
     def update_policy(self, policy: dict[str, Any]) -> dict[str, Any]:
         return self._request("PUT", "/api/computer/policy", policy)
@@ -827,7 +893,25 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     sub.add_parser("status", help="Show current backend policy and engine status.")
     sub.add_parser("sysinfo", help="Read OS/RAM/battery/monitor telemetry.")
     sub.add_parser("windows", help="List visible desktop windows (excluded apps redacted).")
-    sub.add_parser("apps", help="Discover installed safe Start Menu applications.")
+    p_apps = sub.add_parser(
+        "apps",
+        help="Discover installed safe apps (Start Menu, Desktop, Registry, Microsoft Store).",
+    )
+    p_apps.add_argument("--refresh", action="store_true", help="Bypass the 60s app discovery cache.")
+
+    p_find = sub.add_parser(
+        "find-file",
+        help="Read-only metadata search for files and folders in safe user directories.",
+    )
+    p_find.add_argument("query", help="Substring to match against file or folder names.")
+    p_find.add_argument("--root", default=None, help="Optional local folder root to search inside.")
+    p_find.add_argument("--max", dest="max_results", type=int, default=40, help="Max results (1-100).")
+
+    p_open_file = sub.add_parser(
+        "open-file",
+        help="Open a local safe file or folder with the OS default viewer (open-only, never modifies).",
+    )
+    p_open_file.add_argument("path", help="Full path to a safe local file or folder.")
 
     p_obs = sub.add_parser("observe", help="Capture desktop metadata/UIA elements (and optional JPEG).")
     p_obs.add_argument("--no-screenshot", action="store_true")
@@ -970,7 +1054,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     elif cmd == "windows":
         result = backend.list_windows()
     elif cmd == "apps":
-        result = backend.list_apps()
+        result = backend.list_apps(refresh=args.refresh)
+    elif cmd == "find-file":
+        result = backend.search_files(args.query, root=args.root, max_results=args.max_results)
+    elif cmd == "open-file":
+        result = backend.open_file(args.path)
     elif cmd == "observe":
         result = backend.observe(
             include_screenshot=not args.no_screenshot,

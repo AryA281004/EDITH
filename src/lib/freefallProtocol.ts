@@ -214,7 +214,17 @@ export function parseCommandLine(
   }
 
   if (/^(?:list\s+(?:installed\s+)?apps|apps)$/i.test(line)) {
-    return make({ action: 'list_apps', expectedOutcome: 'Installed Start Menu apps listed' });
+    return make({ action: 'list_apps', expectedOutcome: 'Installed safe apps listed (Start Menu, Desktop, Registry, Store)' });
+  }
+
+  if ((m = line.match(/^(?:find|search)\s+files?\s+("([^"\\]|\\.)*"|'([^'\\]|\\.)*'|\S.+)$/i))) {
+    const query = unquote(m[1]).trim();
+    return make({ action: 'search_files', query, expectedOutcome: `Matching files/folders found for "${query}"` });
+  }
+
+  if ((m = line.match(/^open\s+(?:file|folder|dir)\s+("([^"\\]|\\.)*"|'([^'\\]|\\.)*'|\S.+)$/i))) {
+    const filePath = unquote(m[1]).trim();
+    return make({ action: 'open_file', filePath, expectedOutcome: `Opened (read/open-only): ${filePath}` });
   }
 
   if (/^(?:system\s+info|pc\s+(?:info|status))$/i.test(line)) {
@@ -448,7 +458,24 @@ export function tryParseInstantCommand(
     }
   }
 
-  // Open URL or app: "open github.com", "open chrome", "open downloads"
+  // Search files: "find file resume", "search files invoice"
+  const findFileMatch = raw.match(/^(?:find|search)\s+(?:my\s+)?files?\s+(?:named\s+|called\s+)?(.+)$/i);
+  if (findFileMatch) {
+    const query = unquote(findFileMatch[1]).replace(/[.!?]+$/, '').trim();
+    if (query) {
+      return wrap({ action: 'search_files', query }, `Instant file search "${query}"`);
+    }
+  }
+
+  // Open URL, local file/folder, or installed app
+  const openFileMatch = raw.match(/^open\s+(?:file|folder)\s+(.+)$/i);
+  if (openFileMatch) {
+    const filePath = unquote(openFileMatch[1]).trim();
+    if (filePath) {
+      return wrap({ action: 'open_file', filePath }, `Instant open (read-only) ${filePath}`);
+    }
+  }
+
   const openMatch = raw.match(/^(?:open|launch)\s+(.+)$/i);
   if (openMatch) {
     const target = unquote(openMatch[1]).replace(/[.!?]+$/, '').trim();
@@ -456,11 +483,14 @@ export function tryParseInstantCommand(
     if (lowTarget === 'downloads' || lowTarget === 'files' || lowTarget === 'explorer') {
       return wrap({ action: 'open_app', appName: 'explorer' }, `Instant open ${target}`);
     }
+    if (/^[A-Za-z]:[\\/]/.test(target)) {
+      return wrap({ action: 'open_file', filePath: target }, `Instant open (read-only) ${target}`);
+    }
     if (/^https?:\/\//i.test(target) || /^[a-z0-9-]+(\.[a-z0-9-]+)+(\/.*)?$/i.test(target)) {
       const url = /^https?:\/\//i.test(target) ? target : `https://${target}`;
       return wrap({ action: 'open_url', url }, `Instant open URL ${url}`);
     }
-    if (/^[A-Za-z0-9._ -]{1,40}$/.test(target)) {
+    if (/^[A-Za-z0-9._()+'& -]{1,60}$/.test(target)) {
       return wrap({ action: 'open_app', appName: lowTarget }, `Instant open app ${target}`);
     }
   }
@@ -507,6 +537,8 @@ export function formatActionCommand(act: ComputerActionRequest): string {
     case 'inspect_region': return `inspect ${act.x ?? 0} ${act.y ?? 0} ${act.w ?? 200} ${act.h ?? 150}`;
     case 'open_url': return `open ${JSON.stringify(act.url ?? '')}`;
     case 'open_app': return `open ${JSON.stringify(act.appName ?? '')}`;
+    case 'search_files': return `find file ${JSON.stringify(act.query ?? '')}`;
+    case 'open_file': return `open file ${JSON.stringify(act.filePath ?? '')}`;
     case 'task_add': return `task add ${JSON.stringify(act.text ?? '')}`;
     case 'task_activate': return `task activate ${act.taskId ?? ''}`;
     case 'task_done': return `task done ${act.taskId ?? ''}`;

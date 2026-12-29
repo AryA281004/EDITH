@@ -460,7 +460,10 @@ export class NeuralOrb {
     private nDust: number,
   ) {}
 
-  static create(canvas: HTMLCanvasElement): NeuralOrb | null {
+  static create(
+    canvas: HTMLCanvasElement,
+    opts?: { maxGrains?: number; maxDust?: number },
+  ): NeuralOrb | null {
     const gl = canvas.getContext('webgl2', { alpha: true, antialias: false, premultipliedAlpha: true });
     if (!gl) return null;
     if (!gl.getExtension('EXT_color_buffer_float')) return null;
@@ -505,8 +508,10 @@ export class NeuralOrb {
     const rendererStr = String(gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER) || '');
     const isSoftwareGl = /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(rendererStr);
 
-    const nGrains = isSoftwareGl ? 18_000 : 68_000;
-    const nDust = isSoftwareGl ? 1_800 : 5_000;
+    const baseGrains = isSoftwareGl ? 18_000 : 68_000;
+    const baseDust = isSoftwareGl ? 1_800 : 5_000;
+    const nGrains = opts?.maxGrains ? Math.min(baseGrains, Math.max(2_000, opts.maxGrains)) : baseGrains;
+    const nDust = opts?.maxDust ? Math.min(baseDust, Math.max(300, opts.maxDust)) : baseDust;
     const rnd = mulberry32(1337);
 
     const gData = new Float32Array(nGrains * 12);

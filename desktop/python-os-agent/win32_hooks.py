@@ -6,7 +6,7 @@ import threading
 import time
 from typing import Callable, Optional
 
-from protocol import is_extended_virtual_key
+from protocol import HoldToTalkTracker, is_extended_virtual_key
 
 _DRIVE_ACTIVE = False
 _USER_INTERRUPTED = threading.Event()
@@ -29,6 +29,10 @@ def set_drive_monitoring(active: bool) -> None:
 
 def clear_user_interrupt() -> None:
     _USER_INTERRUPTED.clear()
+
+
+def set_user_interrupt() -> None:
+    _USER_INTERRUPTED.set()
 
 
 def is_user_interrupted() -> bool:
@@ -68,7 +72,9 @@ if sys.platform == "win32":
     WH_KEYBOARD_LL = 13
     WH_MOUSE_LL = 14
     WM_KEYDOWN = 0x0100
+    WM_KEYUP = 0x0101
     WM_SYSKEYDOWN = 0x0104
+    WM_SYSKEYUP = 0x0105
     WM_MOUSEMOVE = 0x0200
     WM_LBUTTONDOWN = 0x0201
     WM_RBUTTONDOWN = 0x0204
@@ -225,6 +231,7 @@ if sys.platform == "win32":
     def spawn_win32_hooks(emit_event: Callable[[str, str], None]) -> threading.Thread:
         def _hook_loop() -> None:
             global _LAST_ESC_MS, _LAST_INT_MS, _DRIVE_ACTIVE
+            ptt_tracker = HoldToTalkTracker()
 
             def _kb_handler(code: int, wparam: int, lparam: int) -> int:
                 global _LAST_ESC_MS, _LAST_INT_MS, _DRIVE_ACTIVE
@@ -232,7 +239,17 @@ if sys.platform == "win32":
                     if code >= 0 and lparam:
                         info = ctypes.cast(lparam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
                         injected = (info.flags & LLKHF_INJECTED) != 0
-                        if not injected and wparam in (WM_KEYDOWN, WM_SYSKEYDOWN):
+                        is_down = wparam in (WM_KEYDOWN, WM_SYSKEYDOWN)
+                        is_up = wparam in (WM_KEYUP, WM_SYSKEYUP)
+                        if not injected and (is_down or is_up):
+                            ptt_edge = ptt_tracker.handle_key_event(info.vkCode, is_up, injected=injected)
+                            if ptt_edge == "start":
+                                emit_event("hold_to_talk_start", "Global hold-to-talk hotkey F8 pressed")
+                                return user32.CallNextHookEx(None, code, wparam, lparam)
+                            if ptt_edge == "end":
+                                emit_event("hold_to_talk_end", "Global hold-to-talk hotkey F8 released")
+                                return user32.CallNextHookEx(None, code, wparam, lparam)
+                        if not injected and is_down:
                             now = _now_ms()
                             if info.vkCode == 0x1B:  # VK_ESCAPE
                                 emit_stop = False

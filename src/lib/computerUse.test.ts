@@ -741,5 +741,55 @@ test('ComputerUseEngine emits virtual cursor and clipped status to overlay even 
   }
 });
 
+test('Open-only full-laptop access permits safe apps/files and blocks secrets, scripts, and excluded apps', () => {
+  // Parsing & instant commands
+  const findParsed = parseCommandLine('find file "quarterly report"');
+  assert.ok('ok' in findParsed && findParsed.ok);
+  assert.equal(findParsed.value.action, 'search_files');
+  assert.equal(findParsed.value.query, 'quarterly report');
+
+  const openParsed = parseCommandLine('open file "C:\\Users\\me\\Documents\\report.pdf"');
+  assert.ok('ok' in openParsed && openParsed.ok);
+  assert.equal(openParsed.value.action, 'open_file');
+  assert.equal(openParsed.value.filePath, 'C:\\Users\\me\\Documents\\report.pdf');
+
+  assert.equal(tryParseInstantCommand('find file resume')?.action, 'search_files');
+  assert.equal(tryParseInstantCommand('open C:\\Users\\me\\Downloads')?.action, 'open_file');
+  assert.equal(tryParseInstantCommand('open WhatsApp')?.action, 'open_app');
+
+  // Validation blocks executable/script/UNC/credential paths
+  assert.equal(validateComputerAction({ action: 'open_file', filePath: 'C:\\Users\\me\\Downloads\\setup.exe' }).ok, false);
+  assert.equal(validateComputerAction({ action: 'open_file', filePath: 'C:\\Users\\me\\Desktop\\run.ps1' }).ok, false);
+  assert.equal(validateComputerAction({ action: 'open_file', filePath: '\\\\server\\share\\doc.pdf' }).ok, false);
+  assert.equal(validateComputerAction({ action: 'open_file', filePath: 'C:\\Users\\me\\.ssh\\id_rsa' }).ok, false);
+  assert.equal(validateComputerAction({ action: 'open_file', filePath: 'C:\\Users\\me\\app\\.env' }).ok, false);
+  assert.equal(validateComputerAction({ action: 'open_app', appName: 'Uninstall Spotify' }).ok, false);
+  assert.equal(validateComputerAction({ action: 'open_app', appName: 'regedit' }).ok, false);
+
+  // Drive mode permits any safe installed app and safe file, while blocking excluded credential managers
+  const drivePolicy = { ...DEFAULT_COMPUTER_POLICY, mode: 'drive' as const };
+  const safeAppSafety = evaluateComputerActionSafety({ action: { action: 'open_app', appName: 'WhatsApp', reasonSummary: 'Open WhatsApp', expectedOutcome: 'Opens' }, policy: drivePolicy });
+  assert.equal(safeAppSafety.allowed, true);
+
+  const strictPolicy = { ...drivePolicy, allowAllSafeApps: false };
+  const strictBlock = evaluateComputerActionSafety({ action: { action: 'open_app', appName: 'WhatsApp', reasonSummary: 'Open WhatsApp', expectedOutcome: 'Opens' }, policy: strictPolicy });
+  assert.equal(strictBlock.allowed, false);
+
+  const excludedSafety = evaluateComputerActionSafety({ action: { action: 'open_app', appName: '1Password', reasonSummary: 'Open 1Password', expectedOutcome: 'Opens' }, policy: drivePolicy });
+  assert.equal(excludedSafety.allowed, false);
+
+  const excludedDryRun = evaluateComputerActionSafety({ action: { action: 'open_app', appName: 'Bitwarden', reasonSummary: 'Open Bitwarden', expectedOutcome: 'Opens' }, policy: { ...DEFAULT_COMPUTER_POLICY, mode: 'dry_run' } });
+  assert.equal(excludedDryRun.allowed, false);
+
+  const safeFileSafety = evaluateComputerActionSafety({ action: { action: 'open_file', filePath: 'C:\\Users\\me\\Documents\\notes.pdf', reasonSummary: 'Open PDF', expectedOutcome: 'Opens' }, policy: drivePolicy });
+  assert.equal(safeFileSafety.allowed, true);
+  assert.deepEqual(safeFileSafety.riskTags, ['open_only_file']);
+
+  const searchSafety = evaluateComputerActionSafety({ action: { action: 'search_files', query: 'notes', reasonSummary: 'Search notes', expectedOutcome: 'Lists matches' }, policy: { ...DEFAULT_COMPUTER_POLICY, mode: 'dry_run' } });
+  assert.equal(searchSafety.allowed, true);
+  assert.equal(searchSafety.simulateOnly, false);
+});
+
+
 
 

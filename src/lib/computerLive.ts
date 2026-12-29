@@ -392,11 +392,11 @@ export const COMPUTER_LIVE_TOOL_SPECS: readonly ComputerLiveToolSpec[] = [
   },
   {
     name: 'computer_open_app',
-    description: 'Open or launch a desktop application (e.g. notepad, chrome, msedge, code, spotify, calc, explorer).',
+    description: 'Open or launch any safe installed Windows app (Start Menu, Desktop, Registry App Paths, or Microsoft Store/UWP app). Credential managers remain blocked.',
     parameters: {
       type: 'OBJECT',
       properties: {
-        appName: { type: 'STRING', description: 'App name or Start Menu name.' },
+        appName: { type: 'STRING', description: 'App name (e.g. Spotify, WhatsApp, Discord, VS Code, Chrome, Notepad).' },
         reasonSummary: { type: 'STRING', description: 'Concise step summary.' },
       },
       required: ['appName'],
@@ -508,12 +508,38 @@ export const COMPUTER_LIVE_TOOL_SPECS: readonly ComputerLiveToolSpec[] = [
   },
   {
     name: 'computer_list_apps',
-    description: 'Discover installed Windows Start Menu apps.',
+    description: 'Discover all safe installed Windows apps (Start Menu, Desktop shortcuts, Registry App Paths, and Microsoft Store apps).',
     parameters: {
       type: 'OBJECT',
       properties: {
         reasonSummary: { type: 'STRING', description: 'Concise step summary.' },
       },
+    },
+  },
+  {
+    name: 'computer_search_files',
+    description: 'Search user files and folders by name (read-only metadata only; never reads secrets or modifies files).',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        query: { type: 'STRING', description: 'File or folder name substring to search for.' },
+        searchRoot: { type: 'STRING', description: 'Optional local folder path to limit the search.' },
+        maxResults: { type: 'INTEGER', description: 'Max results to return (default 40).' },
+        reasonSummary: { type: 'STRING', description: 'Concise step summary.' },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'computer_open_file',
+    description: 'Open a safe local file or folder with the OS default viewer (strictly open-only: never modifies, deletes, or runs executable/script files).',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        filePath: { type: 'STRING', description: 'Full local path of the safe file or folder to open.' },
+        reasonSummary: { type: 'STRING', description: 'Concise step summary.' },
+      },
+      required: ['filePath'],
     },
   },
   {
@@ -783,6 +809,26 @@ export function mapLiveToolCallToAction(
       raw = {
         action: 'list_apps',
         rawCommand: 'list apps',
+        reasonSummary,
+        expectedOutcome,
+      };
+      break;
+    case 'computer_search_files':
+      raw = {
+        action: 'search_files',
+        query: args.query,
+        searchRoot: typeof args.searchRoot === 'string' && args.searchRoot.trim() ? args.searchRoot.trim() : undefined,
+        maxResults: typeof args.maxResults === 'number' ? args.maxResults : undefined,
+        rawCommand: `find file ${JSON.stringify(args.query || '')}`,
+        reasonSummary,
+        expectedOutcome,
+      };
+      break;
+    case 'computer_open_file':
+      raw = {
+        action: 'open_file',
+        filePath: args.filePath || args.path,
+        rawCommand: `open file ${JSON.stringify(args.filePath || args.path || '')}`,
         reasonSummary,
         expectedOutcome,
       };

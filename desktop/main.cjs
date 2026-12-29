@@ -255,6 +255,25 @@ function startWindowsNativeWorker() {
           }
           continue;
         }
+        if (msg.event === 'hold_to_talk_start' || msg.event === 'hold_to_talk_end') {
+          const pttAction = msg.event === 'hold_to_talk_start' ? 'ptt_start' : 'ptt_end';
+          if (launcherWindow && !launcherWindow.isDestroyed()) {
+            if (pttAction === 'ptt_start' && !launcherWindow.isVisible()) {
+              launcherWindow.showInactive();
+            }
+            launcherWindow.webContents.send('edith:launcher-trigger', {
+              action: pttAction,
+              reason: String(msg.reason || ''),
+            });
+          }
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('edith:launcher-trigger', {
+              action: pttAction,
+              reason: String(msg.reason || ''),
+            });
+          }
+          continue;
+        }
         if (msg.id && workerPending.has(msg.id)) {
           const pending = workerPending.get(msg.id);
           workerPending.delete(msg.id);
@@ -511,9 +530,18 @@ function connectCompanionSocket() {
     headers: { Authorization: `Bearer ${sessionSecret}` },
   });
 
-  const sendHeartbeat = async (force = false) => {
+  let activeHeartbeatPromise = null;
+  const READ_ONLY_OS_ACTIONS = new Set([
+    'list_windows',
+    'list_apps',
+    'search_files',
+    'system_info',
+    'get_volume',
+    'clipboard_read',
+  ]);
+
+  const runHeartbeatCapture = async () => {
     if (!wsClient || wsClient.readyState !== WebSocket.OPEN) return;
-    if (captureInFlight && !force) return;
     captureInFlight = true;
     try {
       const obs = await captureDesktopObservation();
@@ -538,6 +566,9 @@ function connectCompanionSocket() {
                     'window_management',
                     'native_clipboard',
                     'start_menu_apps',
+                    'all_apps_discovery',
+                    'open_only_files',
+                    'search_files',
                     'media_controls',
                     'firewall_zero_ports',
                     'click_through_overlay',
@@ -559,6 +590,22 @@ function connectCompanionSocket() {
       // keep loop alive
     } finally {
       captureInFlight = false;
+    }
+  };
+
+  const sendHeartbeat = async (force = false) => {
+    if (!wsClient || wsClient.readyState !== WebSocket.OPEN) return;
+    if (activeHeartbeatPromise) {
+      if (!force) return;
+      // Wait for any pre-action capture to finish so the forced post-action capture is strictly newer.
+      await activeHeartbeatPromise.catch(() => {});
+      if (!wsClient || wsClient.readyState !== WebSocket.OPEN) return;
+    }
+    activeHeartbeatPromise = runHeartbeatCapture();
+    try {
+      await activeHeartbeatPromise;
+    } finally {
+      activeHeartbeatPromise = null;
     }
   };
 
@@ -655,7 +702,13 @@ function connectCompanionSocket() {
           payload.targetHandle = `#${payload.elementIndex}`;
         }
         const res = await callNativeWorker('action', payload);
-        setTimeout(() => { void sendHeartbeat(true); }, 90);
+        const actionName = String(payload.action || '');
+        if (!READ_ONLY_OS_ACTIONS.has(actionName)) {
+          // Give the target window a brief moment to paint, then send the strictly fresh observation BEFORE result
+          // so the server always verifies against the post-action screen.
+          await new Promise((r) => setTimeout(r, 120));
+          await sendHeartbeat(true);
+        }
         if (wsClient && wsClient.readyState === WebSocket.OPEN) {
           wsClient.send(
             JSON.stringify({
@@ -703,6 +756,7 @@ function updateOverlay(payload) {
     upper.startsWith('YIELDED') ||
     upper.startsWith('REDIRECTED');
   const hasCursor = Boolean(payload?.cursor && typeof payload.cursor === 'object');
+  const hasStatus = Boolean(statusMsg);
 
   const safePayload = {
     ...(payload || {}),
@@ -710,15 +764,16 @@ function updateOverlay(payload) {
   };
   overlayWindow.webContents.send('overlay-data', safePayload);
 
-  if (annotations.length > 0 || hasCursor || isTransientStatus) {
+  if (annotations.length > 0 || hasCursor || hasStatus) {
     if (!overlayWindow.isVisible()) overlayWindow.showInactive();
-    if (isTransientStatus && !annotations.length && !hasCursor) {
+    if (!annotations.length && !hasCursor && hasStatus) {
+      const hideMs = isTransientStatus ? 2800 : 2400;
       overlayHideTimer = setTimeout(() => {
         if (overlayWindow && !overlayWindow.isDestroyed()) {
           overlayWindow.webContents.send('overlay-data', { annotations: [] });
           overlayWindow.hide();
         }
-      }, 2800);
+      }, hideMs);
     }
   } else {
     overlayWindow.hide();
@@ -817,9 +872,9 @@ function createLauncherWindow() {
 function createOrbWindow() {
   const primary = screen.getPrimaryDisplay();
   const wa = primary.workArea || primary.bounds;
-  const size = 88;
-  const x = Math.round(wa.x + wa.width - size - 20);
-  const y = Math.round(wa.y + wa.height - size - 24);
+  const size = 124;
+  const x = Math.round(wa.x + wa.width - size - 16);
+  const y = Math.round(wa.y + wa.height - size - 18);
 
   orbWindow = new BrowserWindow({
     x,

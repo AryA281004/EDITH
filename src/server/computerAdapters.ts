@@ -641,6 +641,7 @@ export class WindowsCompanionBridge {
     simulateOnly = false,
     mode?: string,
     executionSpeed?: string,
+    newTask?: boolean,
   ): Promise<ExecutionResult> {
     const t0 = Date.now();
     if (simulateOnly) {
@@ -668,6 +669,7 @@ export class WindowsCompanionBridge {
         ...(action as unknown as Record<string, unknown>),
         ...(mode ? { mode } : {}),
         ...(executionSpeed ? { speed: executionSpeed } : {}),
+        ...(newTask ? { newTask: true } : {}),
       },
     });
     return await new Promise<ExecutionResult>((resolve) => {

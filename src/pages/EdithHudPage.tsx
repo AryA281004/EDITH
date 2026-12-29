@@ -214,6 +214,10 @@ export function EdithHudPage() {
   const [sentinelPulse, setSentinelPulse] = useState(0);
 
   const [stats, setStats] = useState<MachineStats | null>(null);
+  const [computerMode, setComputerMode] = useState<'dry_run' | 'guide' | 'background' | 'drive'>('dry_run');
+  const [computerConsent, setComputerConsent] = useState(false);
+  const liveFrameTimerRef = useRef<number | null>(null);
+  const computerConsentRef = useRef(false);
   const [cpuHist, setCpuHist] = useState<number[]>([]);
   const [now, setNow] = useState(() => new Date());
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
@@ -1141,8 +1145,35 @@ export function EdithHudPage() {
     };
   }, [go, handleHeard, isEcho, resumeListening, say, stopSttSocket]);
 
+  const refreshComputerStatus = useCallback(async () => {
+    try {
+      const res = await fetch('/api/computer/status');
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        policy?: { mode?: 'dry_run' | 'guide' | 'background' | 'drive'; hostedCaptureConsent?: boolean };
+      };
+      if (data.policy?.mode) setComputerMode(data.policy.mode);
+      if (typeof data.policy?.hostedCaptureConsent === 'boolean') {
+        setComputerConsent(data.policy.hostedCaptureConsent);
+        computerConsentRef.current = data.policy.hostedCaptureConsent;
+      }
+    } catch {
+      // ignore offline poll
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshComputerStatus();
+    const id = window.setInterval(() => void refreshComputerStatus(), 5000);
+    return () => window.clearInterval(id);
+  }, [refreshComputerStatus]);
+
   const stopLiveSocket = useCallback(() => {
     liveReadyRef.current = false;
+    if (liveFrameTimerRef.current) {
+      window.clearInterval(liveFrameTimerRef.current);
+      liveFrameTimerRef.current = null;
+    }
     liveQueueRef.current?.clear();
     liveQueueRef.current = null;
     if (liveWsRef.current) {
@@ -1169,7 +1200,7 @@ export function EdithHudPage() {
       replyStyle: s.replyStyle,
       lang: s.lang,
     });
-    const ws = new WebSocket(`${proto}//${window.location.host}/api/edith/live?${qs.toString()}`);
+    const ws = new WebSocket(`${proto}//${window.location.host}/api/computer/live?${qs.toString()}`);
     liveWsRef.current = ws;
     liveUserLineRef.current = '';
     liveEdithLineRef.current = '';
@@ -1188,6 +1219,40 @@ export function EdithHudPage() {
         liveReadyRef.current = true;
         playHudCue(ctxRef.current, 'wake');
         go('listening');
+        void refreshComputerStatus();
+        const pushFrame = async () => {
+          if (liveWsRef.current !== ws || ws.readyState !== WebSocket.OPEN) return;
+          if (!computerConsentRef.current) return;
+          if (window.edithDesktop?.captureDesktopFrame) {
+            const snap = await window.edithDesktop.captureDesktopFrame().catch(() => null);
+            if (snap?.ok && snap.dataUrl && ws.readyState === WebSocket.OPEN) {
+              ws.send(
+                JSON.stringify({
+                  type: 'video',
+                  data: snap.dataUrl,
+                  width: snap.width || 1280,
+                  height: snap.height || 720,
+                  sentAt: Date.now(),
+                }),
+              );
+              return;
+            }
+          }
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'sync_observation' }));
+          }
+        };
+        void pushFrame();
+        if (liveFrameTimerRef.current) window.clearInterval(liveFrameTimerRef.current);
+        liveFrameTimerRef.current = window.setInterval(() => void pushFrame(), 1100);
+      } else if (msg.type === 'user_interrupt') {
+        queue.clear();
+        say({ role: 'system', text: 'Paused — physical control yielded to you.' });
+        if (streamRef.current) go('listening');
+      } else if (msg.type === 'emergency_stop') {
+        queue.clear();
+        say({ role: 'system', text: `Stopped — ${msg.message || 'Emergency stop'}` });
+        stopLiveSocket();
       } else if (msg.type === 'input_transcript' && msg.text) {
         liveEdithLineRef.current = '';
         liveTurnStartRef.current = Date.now();
@@ -1268,7 +1333,7 @@ export function EdithHudPage() {
         liveWsRef.current = null;
       }
     };
-  }, [connectSttSocket, ensureOutAudio, fetchStats, go, orbBeat, say, stopLiveSocket]);
+  }, [connectSttSocket, ensureOutAudio, fetchStats, go, orbBeat, refreshComputerStatus, say, stopLiveSocket]);
 
   const startMic = useCallback(async () => {
     try {
@@ -1775,6 +1840,60 @@ export function EdithHudPage() {
         </div>
 
         <div className="jv-top-right">
+          {(computerMode === 'dry_run' || !computerConsent) && (
+            <div
+              className="flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[10px] hud-mono uppercase"
+              style={{
+                background: 'rgba(245, 158, 11, 0.1)',
+                borderColor: 'rgba(245, 158, 11, 0.45)',
+                color: '#fcd34d',
+              }}
+            >
+              <span>
+                {computerMode === 'dry_run' && !computerConsent
+                  ? 'Dry-Run · Blind'
+                  : computerMode === 'dry_run'
+                    ? 'Dry-Run'
+                    : 'Vision Off'}
+              </span>
+              {computerMode === 'dry_run' && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setComputerMode('drive');
+                    await fetch('/api/computer/policy', {
+                      method: 'PUT',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ mode: 'drive' }),
+                    }).catch(() => {});
+                    toast.success('Switched to Live Drive mode');
+                  }}
+                  className="px-1.5 py-0.5 rounded border border-sky-400/50 text-sky-300 bg-sky-500/15 cursor-pointer"
+                >
+                  Drive
+                </button>
+              )}
+              {!computerConsent && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setComputerConsent(true);
+                    computerConsentRef.current = true;
+                    await fetch('/api/computer/consent', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ granted: true }),
+                    }).catch(() => {});
+                    toast.success('Screen vision enabled for Live session');
+                  }}
+                  className="px-1.5 py-0.5 rounded border border-emerald-400/50 text-emerald-300 bg-emerald-500/15 cursor-pointer"
+                >
+                  See
+                </button>
+              )}
+            </div>
+          )}
+
           <div className="jv-clock" aria-label="Current time">
             <span>{now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
             <small>

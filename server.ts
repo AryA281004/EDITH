@@ -2644,7 +2644,7 @@ async function startServer() {
 
   app.post('/api/computer/command', async (req, res) => {
     if (!enforceComputerMutationOrigin(req, res)) return;
-    const command = String(req.body?.command || '').trim();
+    const command = String(req.body?.command || req.body?.text || '').trim();
     if (!command) {
       res.status(400).json({ error: 'command string is required' });
       return;
@@ -2813,7 +2813,33 @@ async function startServer() {
   const companionWss = new WebSocketServer({ noServer: true });
   const computerLiveWss = new WebSocketServer({ noServer: true });
 
-  attachComputerLiveServer(computerLiveWss, getAudioAiClient);
+  attachComputerLiveServer(computerLiveWss, getAudioAiClient, {
+    functionTools: EDITH_FUNCTION_TOOLS.map((t) => ({
+      name: t.name,
+      description: t.description,
+      parameters: (t.parameters || {}) as Record<string, unknown>,
+    })),
+    executeToolCall: async (name, args, req) => {
+      const liveCookies = parseCookieHeader(req.headers.cookie);
+      return executeToolCall(name, args, 'hud', {
+        sessionId: liveCookies[SPOTIFY_SESSION_COOKIE],
+      });
+    },
+    getSystemContext: () => {
+      const s = loadState();
+      const customAppsSummary = s.apps
+        .filter((a) => a.enabled && a.kind !== 'builtin')
+        .map((a) => `${a.name} (id=${a.id}, kind=${a.kind}): ${a.description}`);
+      return buildSystemInstruction({
+        channel: 'hud',
+        callMe: 'sir',
+        replyStyle: 'short',
+        lang: 'en-US',
+        memoryFacts: s.memories.slice(0, 8).map((m) => m.text),
+        customAppsSummary,
+      });
+    },
+  });
 
   httpServer.on('upgrade', (request, socket, head) => {
     const reqUrl = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);

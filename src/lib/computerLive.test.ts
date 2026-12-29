@@ -240,5 +240,28 @@ test('mapLiveToolCallToAction maps Skydive/Freefall desktop tools through strict
 
   assert.equal(mapLiveToolCallToAction('computer_list_apps', {}).ok, true);
   assert.equal(mapLiveToolCallToAction('computer_system_info', {}).ok, true);
+
+  const openWhatsApp = mapLiveToolCallToAction('computer_open_app', { appName: 'WhatsApp' });
+  assert.equal(openWhatsApp.ok, true);
+
+  const findRes = mapLiveToolCallToAction('computer_search_files', { query: 'resume' });
+  assert.equal(findRes.ok, true);
+  if (findRes.ok) {
+    assert.equal(findRes.value.action, 'search_files');
+    assert.equal(findRes.value.query, 'resume');
+  }
+
+  const openPdf = mapLiveToolCallToAction('computer_open_file', { filePath: 'C:\\Users\\me\\Documents\\report.pdf' });
+  assert.equal(openPdf.ok, true);
+  if (openPdf.ok) {
+    assert.equal(openPdf.value.action, 'open_file');
+  }
+
+  const blockedExe = mapLiveToolCallToAction('computer_open_file', { filePath: 'C:\\Users\\me\\Downloads\\setup.exe' });
+  assert.equal(blockedExe.ok, false);
+
+  const blockedSsh = mapLiveToolCallToAction('computer_open_file', { filePath: 'C:\\Users\\me\\.ssh\\id_rsa' });
+  assert.equal(blockedSsh.ok, false);
 });
+
 

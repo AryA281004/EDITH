@@ -145,6 +145,8 @@ export type ComputerActionKind =
   | 'media_key'
   | 'set_volume'
   | 'list_apps'
+  | 'search_files'
+  | 'open_file'
   | 'system_info'
   | 'lock_screen';
 
@@ -193,6 +195,8 @@ export const ALL_COMPUTER_ACTIONS: ReadonlySet<ComputerActionKind> = new Set<Com
   'media_key',
   'set_volume',
   'list_apps',
+  'search_files',
+  'open_file',
   'system_info',
   'lock_screen',
 ]);
@@ -214,6 +218,7 @@ export const NON_INPUT_ACTIONS: ReadonlySet<ComputerActionKind> = new Set<Comput
   'list_windows',
   'clipboard_read',
   'list_apps',
+  'search_files',
   'system_info',
 ]);
 
@@ -387,6 +392,10 @@ export interface ComputerActionRequest {
   clickCount?: number;
   url?: string;
   appName?: string;
+  filePath?: string;
+  query?: string;
+  searchRoot?: string;
+  maxResults?: number;
   text?: string;
   key?: string;
   keys?: string[];
@@ -458,6 +467,8 @@ export interface ComputerPolicy {
   allowedDomains: string[];
   blockedDomains: string[];
   allowedApps: string[];
+  /** When true, permit opening any safe installed app (Start Menu, Desktop, Registry, Store) while keeping excludedApps strictly blocked. */
+  allowAllSafeApps?: boolean;
   maxActions: number;
   maxDurationSec: number;
   maxRetries: number;
@@ -517,6 +528,7 @@ export const DEFAULT_COMPUTER_POLICY: ComputerPolicy = {
     'spotify',
     'downloads',
   ],
+  allowAllSafeApps: true,
   maxActions: 30,
   maxDurationSec: 300,
   maxRetries: 2,
@@ -556,6 +568,12 @@ export interface LatencyBreakdown {
   feedbackMs: number;
   totalMs: number;
   instant: boolean;
+  /** Per-stage timing summary (ms): hear, plan, act, settle, verify */
+  hearMs?: number;
+  planMs?: number;
+  actMs?: number;
+  settleMs?: number;
+  verifyMs?: number;
 }
 
 export interface ComputerSafetyResult {
@@ -917,6 +935,68 @@ export function isAppExcluded(appName: string, excludedApps: string[]): boolean 
   });
 }
 
+export const BLOCKED_OPEN_FILE_EXTENSIONS = new Set([
+  '.exe', '.msi', '.msp', '.bat', '.cmd', '.ps1', '.psm1', '.vbs', '.vbe',
+  '.js', '.jse', '.wsf', '.wsh', '.hta', '.reg', '.scr', '.com', '.pif',
+  '.cpl', '.lnk', '.msc', '.jar',
+]);
+
+const SENSITIVE_PATH_PATTERNS = [
+  '.env', 'id_rsa', 'id_ed25519', 'id_ecdsa', 'id_dsa', 'authorized_keys',
+  'known_hosts', 'credentials', 'login data', 'cookies', 'web data',
+  'keychain', 'wallet.dat', '.pem', '.key', '.pfx', '.p12', '.kdbx',
+];
+
+export function isSafeOpenFilePath(
+  rawPath: string,
+  excludedApps: string[] = DEFAULT_COMPUTER_POLICY.excludedApps,
+  opts?: { isDir?: boolean },
+): { ok: boolean; reason?: string } {
+  const clean = (rawPath || '').trim();
+  if (!clean) return { ok: false, reason: 'File or folder path is required.' };
+  if (/[\0\r\n]/.test(clean)) return { ok: false, reason: 'Path contains invalid control characters.' };
+  if (clean.length > 512) return { ok: false, reason: 'Path exceeds maximum length (512).' };
+  const normSlashes = clean.replace(/\//g, '\\');
+  if (normSlashes.startsWith('\\\\')) {
+    return { ok: false, reason: 'Network UNC and device paths are blocked for safety.' };
+  }
+  const low = normSlashes.toLowerCase();
+  if (isAppExcluded(low, excludedApps)) {
+    return { ok: false, reason: 'Blocked path belonging to an excluded private app.' };
+  }
+  const parts = low.split('\\').filter(Boolean);
+  if (parts.some((p) => p === '.ssh' || p === '.gnupg' || p === '.aws' || p === '.azure' || p === '.kube')) {
+    return { ok: false, reason: 'Blocked sensitive credential directory.' };
+  }
+  if (low.includes('chrome\\user data') || low.includes('edge\\user data') || low.includes('firefox\\profiles')) {
+    return { ok: false, reason: 'Blocked browser credential profile path.' };
+  }
+  const leaf = parts[parts.length - 1] || '';
+  for (const pat of SENSITIVE_PATH_PATTERNS) {
+    if (pat.startsWith('.')) {
+      if (leaf === pat || leaf.startsWith(`${pat}.`) || leaf.endsWith(pat)) {
+        return { ok: false, reason: `Blocked sensitive file pattern (${pat}).` };
+      }
+    } else if (leaf.includes(pat)) {
+      return { ok: false, reason: `Blocked sensitive file pattern (${pat}).` };
+    }
+  }
+  if (!opts?.isDir) {
+    const dotIdx = normSlashes.lastIndexOf('.');
+    const slashIdx = normSlashes.lastIndexOf('\\');
+    if (dotIdx > slashIdx) {
+      const ext = normSlashes.slice(dotIdx).toLowerCase();
+      if (BLOCKED_OPEN_FILE_EXTENSIONS.has(ext)) {
+        return {
+          ok: false,
+          reason: `Blocked executable/script file type "${ext}" in open_file. Use open_app for installed applications.`,
+        };
+      }
+    }
+  }
+  return { ok: true };
+}
+
 // ---------------------------------------------------------------------------
 // Action Schema Validation
 // ---------------------------------------------------------------------------
@@ -1035,10 +1115,42 @@ export function validateComputerAction(
 
   if (action === 'open_app') {
     const appName = String(obj.appName || '').trim().slice(0, 80);
-    if (!appName || !/^[A-Za-z0-9._ -]+$/.test(appName)) {
+    if (!appName || !/^[A-Za-z0-9._()+'& -]+$/.test(appName) || appName.includes('..')) {
       return { ok: false, error: 'Application name contains invalid characters.' };
     }
+    const lowApp = appName.toLowerCase();
+    if (lowApp.includes('uninstall') || lowApp.includes('regedit')) {
+      return { ok: false, error: `Refusing to launch dangerous utility "${appName}".` };
+    }
     req.appName = appName;
+  }
+
+  if (action === 'search_files') {
+    const query = String(obj.query || '').trim().slice(0, 120);
+    if (!query || /[\0\r\n]/.test(query)) {
+      return { ok: false, error: 'search_files requires a valid query string.' };
+    }
+    req.query = query;
+    if (obj.searchRoot !== undefined) {
+      const root = String(obj.searchRoot).trim().slice(0, 512);
+      if (root) {
+        const rootCheck = isSafeOpenFilePath(root, DEFAULT_COMPUTER_POLICY.excludedApps, { isDir: true });
+        if (!rootCheck.ok) return { ok: false, error: rootCheck.reason || 'Unsafe search root.' };
+        req.searchRoot = root;
+      }
+    }
+    if (obj.maxResults !== undefined) {
+      req.maxResults = Math.round(clampNumber(Number(obj.maxResults), 1, 100));
+    }
+  }
+
+  if (action === 'open_file') {
+    const filePath = String(obj.filePath || obj.path || '').trim().slice(0, 512);
+    const fileCheck = isSafeOpenFilePath(filePath);
+    if (!fileCheck.ok) {
+      return { ok: false, error: fileCheck.reason || 'Unsafe file path rejected.' };
+    }
+    req.filePath = filePath;
   }
 
   if (action === 'type_text' || action === 'type_element' || action === 'clipboard_write') {
@@ -1242,7 +1354,7 @@ export function evaluateComputerActionSafety(opts: {
 
   // 2. Dry-Run mode NEVER injects mouse/keyboard input — simulates & highlights intended target
   if (policy.mode === 'dry_run') {
-    // Still validate URLs & app exclusions so Dry-Run reports real safety blocks accurately
+    // Still validate URLs, app exclusions & open_file safety so Dry-Run reports real safety blocks accurately
     if (action.url) {
       const check = checkUrlPolicy(action.url, policy);
       if (!check.ok) {
@@ -1254,6 +1366,31 @@ export function evaluateComputerActionSafety(opts: {
           reason: check.reason || 'URL blocked',
           blockedReason: check.reason,
           riskTags: ['url_policy_blocked'],
+        };
+      }
+    }
+    if (action.action === 'open_app' && isAppExcluded((action.appName || '').toLowerCase(), policy.excludedApps)) {
+      return {
+        allowed: false,
+        requiresApproval: false,
+        simulateOnly: true,
+        tier: 'critical',
+        reason: `App "${action.appName}" is excluded for privacy.`,
+        blockedReason: `Cannot open excluded private app "${action.appName}".`,
+        riskTags: ['excluded_app'],
+      };
+    }
+    if (action.action === 'open_file') {
+      const fc = isSafeOpenFilePath(action.filePath || '', policy.excludedApps);
+      if (!fc.ok) {
+        return {
+          allowed: false,
+          requiresApproval: false,
+          simulateOnly: true,
+          tier: 'critical',
+          reason: fc.reason || 'File blocked for safety',
+          blockedReason: fc.reason,
+          riskTags: ['file_policy_blocked'],
         };
       }
     }
@@ -1296,7 +1433,7 @@ export function evaluateComputerActionSafety(opts: {
     }
   }
 
-  // 5. App allowlist check for open_app
+  // 5. App exclusion & optional allowlist check for open_app
   if (action.action === 'open_app') {
     const appLow = (action.appName || '').toLowerCase();
     if (isAppExcluded(appLow, policy.excludedApps)) {
@@ -1310,18 +1447,56 @@ export function evaluateComputerActionSafety(opts: {
         riskTags: ['excluded_app'],
       };
     }
-    const okApp = (policy.allowedApps || []).some((a) => a.toLowerCase() === appLow || appLow.includes(a.toLowerCase()));
-    if (!okApp) {
+    if (appLow.includes('uninstall') || appLow.includes('regedit')) {
       return {
         allowed: false,
         requiresApproval: false,
         simulateOnly: false,
-        tier: 'high',
-        reason: `App "${action.appName}" is not in allowedApps.`,
-        blockedReason: `Add "${action.appName}" to allowedApps in Safety settings to permit launching.`,
-        riskTags: ['app_not_allowlisted'],
+        tier: 'critical',
+        reason: `Utility "${action.appName}" is blocked for safety.`,
+        blockedReason: `Refusing to launch "${action.appName}".`,
+        riskTags: ['dangerous_utility_blocked'],
       };
     }
+    const allowAllSafe = policy.allowAllSafeApps !== false;
+    if (!allowAllSafe) {
+      const okApp = (policy.allowedApps || []).some((a) => a.toLowerCase() === appLow || appLow.includes(a.toLowerCase()));
+      if (!okApp) {
+        return {
+          allowed: false,
+          requiresApproval: false,
+          simulateOnly: false,
+          tier: 'high',
+          reason: `App "${action.appName}" is not in allowedApps.`,
+          blockedReason: `Add "${action.appName}" to allowedApps in Safety settings to permit launching.`,
+          riskTags: ['app_not_allowlisted'],
+        };
+      }
+    }
+  }
+
+  // 5b. Open-only local file & folder safety check
+  if (action.action === 'open_file') {
+    const fileCheck = isSafeOpenFilePath(action.filePath || '', policy.excludedApps);
+    if (!fileCheck.ok) {
+      return {
+        allowed: false,
+        requiresApproval: false,
+        simulateOnly: false,
+        tier: 'critical',
+        reason: fileCheck.reason || 'File blocked for safety.',
+        blockedReason: fileCheck.reason,
+        riskTags: ['file_policy_blocked'],
+      };
+    }
+    return {
+      allowed: true,
+      requiresApproval: false,
+      simulateOnly: false,
+      tier: 'low',
+      reason: `Open-only local file/folder viewer: ${action.filePath}`,
+      riskTags: ['open_only_file'],
+    };
   }
 
   // 6. Password / secure field & secret payload isolation
@@ -1582,6 +1757,7 @@ const STUCK_LOOP_IGNORED_ACTIONS = new Set<ComputerActionKind>([
   'scroll',
   'list_windows',
   'list_apps',
+  'search_files',
   'system_info',
 ]);
 
@@ -1707,6 +1883,7 @@ export function sanitizeComputerPolicyPatch(
     allowedDomains: cleanDomains(patch.allowedDomains) ?? current.allowedDomains,
     blockedDomains: cleanDomains(patch.blockedDomains) ?? current.blockedDomains,
     allowedApps: cleanApps(patch.allowedApps) ?? current.allowedApps,
+    allowAllSafeApps: typeof patch.allowAllSafeApps === 'boolean' ? patch.allowAllSafeApps : (current.allowAllSafeApps !== false),
     maxActions: patch.maxActions !== undefined ? Math.round(clampNumber(Number(patch.maxActions), 1, 150)) : current.maxActions,
     maxDurationSec: patch.maxDurationSec !== undefined ? Math.round(clampNumber(Number(patch.maxDurationSec), 15, 1800)) : current.maxDurationSec,
     maxRetries: patch.maxRetries !== undefined ? Math.round(clampNumber(Number(patch.maxRetries), 0, 5)) : current.maxRetries,
