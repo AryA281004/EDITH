@@ -7,38 +7,79 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 const desktopDir = path.join(rootDir, 'desktop');
-const rustDir = path.join(desktopDir, 'rust-os-agent');
-const binDir = path.join(desktopDir, 'bin');
 const args = process.argv.slice(2);
 const wantBuild = args.includes('--build');
-const wantRustBuild = wantBuild || args.includes('--build-rust');
-const passArgs = args.filter((a) => a !== '--build' && a !== '--build-rust');
+const pythonAgentDir = path.join(desktopDir, 'python-os-agent');
+const pythonReqPath = path.join(pythonAgentDir, 'requirements.txt');
+const pythonVenvDir = path.join(pythonAgentDir, '.venv');
+const passArgs = args.filter((a) => a !== '--build');
 
 const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-const exeName = process.platform === 'win32' ? 'edith-os-agent.exe' : 'edith-os-agent';
-const compiledRustBin = path.join(rustDir, 'target', 'release', exeName);
-const stagedRustBin = path.join(binDir, exeName);
 
-function ensureRustEngineBuilt() {
-  const cargoCheck = spawnSync('cargo', ['--version'], { stdio: 'ignore' });
-  if (cargoCheck.status !== 0) {
-    console.log('[E.D.I.T.H. Desktop] Rust cargo not found on PATH — using PowerShell UIA fallback (install Rust from https://rustup.rs for native Rust speed).');
+function findWorkingPython() {
+  const venvPy = process.platform === 'win32'
+    ? path.join(pythonVenvDir, 'Scripts', 'python.exe')
+    : path.join(pythonVenvDir, 'bin', 'python');
+  const candidates = [];
+  if (process.env.EDITH_PYTHON_EXECUTABLE) candidates.push({ cmd: process.env.EDITH_PYTHON_EXECUTABLE, prefix: [] });
+  if (fs.existsSync(venvPy)) candidates.push({ cmd: venvPy, prefix: [] });
+  if (process.platform === 'win32') {
+    candidates.push({ cmd: 'py', prefix: ['-3'] });
+    candidates.push({ cmd: 'python', prefix: [] });
+  } else {
+    candidates.push({ cmd: 'python3', prefix: [] });
+    candidates.push({ cmd: 'python', prefix: [] });
+  }
+  for (const cand of candidates) {
+    const res = spawnSync(cand.cmd, [...cand.prefix, '-c', 'import sys; print(sys.executable)'], {
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    if (res.status === 0 && String(res.stdout || '').trim()) {
+      return { ...cand, exePath: String(res.stdout).trim(), isVenv: cand.cmd === venvPy };
+    }
+  }
+  return null;
+}
+
+function ensurePythonEngineReady() {
+  if (!fs.existsSync(path.join(pythonAgentDir, 'agent.py'))) return;
+  const py = findWorkingPython();
+  if (!py) {
+    console.warn('[E.D.I.T.H. Desktop] Python 3 not found on PATH — install Python 3.10+ for native Python Win32/UIA control.');
     return;
   }
 
-  if (wantRustBuild || !fs.existsSync(compiledRustBin)) {
-    console.log('[E.D.I.T.H. Desktop] Compiling native Rust OS engine (edith-os-agent)...');
-    const buildRes = spawnSync('cargo', ['build', '--release'], { cwd: rustDir, stdio: 'inherit' });
-    if (buildRes.status !== 0) {
-      console.warn('[E.D.I.T.H. Desktop] Rust build failed; falling back to PowerShell UIA worker.');
-      return;
+  const importProbe = process.platform === 'win32'
+    ? 'import PIL, uiautomation, pycaw'
+    : 'import PIL';
+  const checkDeps = spawnSync(py.cmd, [...py.prefix, '-c', importProbe], { stdio: 'ignore', windowsHide: true });
+  if (checkDeps.status === 0) {
+    console.log(`[E.D.I.T.H. Desktop] Python Win32/UIA OS engine ready (${py.exePath}).`);
+    return;
+  }
+
+  if (process.platform !== 'win32') return;
+
+  console.log('[E.D.I.T.H. Desktop] Installing Python OS agent packages (Pillow, uiautomation, comtypes, pycaw)...');
+  const venvPy = path.join(pythonVenvDir, 'Scripts', 'python.exe');
+  if (!fs.existsSync(venvPy)) {
+    const mkVenv = spawnSync(py.cmd, [...py.prefix, '-m', 'venv', pythonVenvDir], { stdio: 'inherit' });
+    if (mkVenv.status === 0 && fs.existsSync(venvPy)) {
+      spawnSync(venvPy, ['-m', 'pip', 'install', '--upgrade', 'pip'], { stdio: 'inherit' });
+      const pipVenv = spawnSync(venvPy, ['-m', 'pip', 'install', '-r', pythonReqPath], { stdio: 'inherit' });
+      if (pipVenv.status === 0) {
+        console.log(`[E.D.I.T.H. Desktop] Python OS agent venv ready -> ${venvPy}`);
+        return;
+      }
     }
   }
 
-  if (fs.existsSync(compiledRustBin)) {
-    fs.mkdirSync(binDir, { recursive: true });
-    fs.copyFileSync(compiledRustBin, stagedRustBin);
-    console.log(`[E.D.I.T.H. Desktop] Staged native Rust OS engine -> ${stagedRustBin}`);
+  const pipUser = spawnSync(py.cmd, [...py.prefix, '-m', 'pip', 'install', '--user', '-r', pythonReqPath], {
+    stdio: 'inherit',
+  });
+  if (pipUser.status !== 0) {
+    console.warn('[E.D.I.T.H. Desktop] Could not install optional Python packages; core ctypes OS input & Electron capture will still run.');
   }
 }
 
@@ -48,7 +89,7 @@ if (!fs.existsSync(path.join(desktopDir, 'node_modules', 'electron'))) {
   if (install.status !== 0) process.exit(install.status ?? 1);
 }
 
-ensureRustEngineBuilt();
+ensurePythonEngineReady();
 
 if (wantBuild) {
   console.log('[E.D.I.T.H. Desktop] Building root web & server bundle...');
@@ -60,5 +101,20 @@ if (wantBuild) {
   process.exit(winBuild.status ?? 1);
 }
 
-const child = spawn(npmCmd, ['start', '--', ...passArgs], { cwd: desktopDir, stdio: 'inherit' });
+const child = process.platform === 'win32'
+  ? spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', 'npm.cmd', 'start', '--', ...passArgs], {
+      cwd: desktopDir,
+      stdio: 'inherit',
+      windowsVerbatimArguments: true,
+    })
+  : spawn(npmCmd, ['start', '--', ...passArgs], {
+      cwd: desktopDir,
+      stdio: 'inherit',
+    });
+
+child.on('error', (error) => {
+  console.error('[E.D.I.T.H. Desktop] Failed to start:', error);
+  process.exit(1);
+});
+
 child.on('exit', (code) => process.exit(code ?? 0));

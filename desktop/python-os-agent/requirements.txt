@@ -1,0 +1,7 @@
+# E.D.I.T.H. Native Python OS Agent Dependencies
+# Zero inbound ports opened; communicates strictly with Electron over anonymous stdin/stdout pipes.
+
+Pillow>=10.3.0
+uiautomation>=2.0.19; sys_platform == "win32"
+comtypes>=1.4.0; sys_platform == "win32"
+pycaw>=20240210; sys_platform == "win32"

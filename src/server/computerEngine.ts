@@ -17,6 +17,7 @@
 
 import {
   computeFrameSignature,
+  detectStuckActionLoop,
   evaluateComputerActionSafety,
   isAppExcluded,
   matchRelevantAppNotes,
@@ -279,17 +280,26 @@ class ComputerUseEngine {
     element?: DetectedElement | null;
     action: ComputerActionRequest;
     observation: ScreenObservation;
+    statusMessage?: string;
+    cursor?: { x: number; y: number; clicking?: boolean } | null;
   }): GuideAnnotation {
     const { observation, element, action } = opts;
     const vp = observation.viewport;
     const box = element
       ? element.normalizedBox
       : action.x !== undefined && action.y !== undefined
-        ? normalizeBoundingBox(
-            { x: Math.max(0, action.x - 24), y: Math.max(0, action.y - 24), w: action.w || 48, h: action.h || 48 },
-            vp.width,
-            vp.height,
-          )
+        ? action.normalized
+          ? {
+              x: Math.max(0, Math.round(action.x) - 24),
+              y: Math.max(0, Math.round(action.y) - 24),
+              w: action.w || 48,
+              h: action.h || 48,
+            }
+          : normalizeBoundingBox(
+              { x: Math.max(0, action.x - 24), y: Math.max(0, action.y - 24), w: action.w || 48, h: action.h || 48 },
+              vp.width,
+              vp.height,
+            )
         : { x: 440, y: 440, w: 120, h: 80 };
 
     const ann: GuideAnnotation = {
@@ -302,14 +312,22 @@ class ComputerUseEngine {
       createdAt: Date.now(),
     };
     if (this.session) {
+      if (opts.statusMessage) {
+        this.session.statusMessage = opts.statusMessage;
+      }
       this.session.annotations.unshift(ann);
       if (this.session.annotations.length > 16) this.session.annotations.length = 16;
       eventBus.publish('computer_annotation', { sessionId: this.session.id, annotation: ann }, 'computer');
       const pol = this.getPolicy();
-      windowsCompanionBridge.pushOverlayAnnotations(this.session.annotations, this.session.statusMessage, {
-        mode: pol.mode,
-        speed: pol.executionSpeed,
-      });
+      windowsCompanionBridge.pushOverlayAnnotations(
+        this.session.annotations,
+        opts.statusMessage || this.session.statusMessage,
+        {
+          mode: pol.mode,
+          speed: pol.executionSpeed,
+          ...(opts.cursor ? { cursor: opts.cursor } : {}),
+        },
+      );
     }
     return ann;
   }
@@ -510,7 +528,17 @@ class ComputerUseEngine {
       });
     }
     if (action.action === 'point') {
-      this.pushAnnotation({ kind: 'circle', label: action.text || 'Click here', element: expectedElement, action, observation: beforeObs });
+      const pointCursor = this.computeOverlayCursor(action, expectedElement, beforeObs);
+      const pointStatus = shortenHudStatus(action.text || action.reasonSummary || 'Look here', 58);
+      this.pushAnnotation({
+        kind: 'circle',
+        label: action.text || 'Click here',
+        element: expectedElement,
+        action,
+        observation: beforeObs,
+        statusMessage: pointStatus,
+        cursor: pointCursor ? { ...pointCursor, clicking: false } : null,
+      });
       return this.recordStep(session, {
         phase: 'execute',
         status: 'guided',
@@ -528,6 +556,10 @@ class ComputerUseEngine {
       session.finalSummary = summary;
       session.statusMessage = summary;
       session.finishedAt = Date.now();
+      windowsCompanionBridge.pushOverlayAnnotations([], '', {
+        mode: policy.mode,
+        speed: policy.executionSpeed,
+      });
       return this.recordStep(session, {
         phase: 'completed',
         status: 'completed',
@@ -562,6 +594,11 @@ class ComputerUseEngine {
       session.pendingApprovalId = aprId;
       session.pendingApprovalDescription = safety.reason;
       session.statusMessage = `Awaiting approval: ${safety.reason}`;
+      windowsCompanionBridge.pushOverlayAnnotations(
+        [],
+        shortenHudStatus(`APPROVAL NEEDED — ${action.reasonSummary || safety.reason}`, 58),
+        { mode: policy.mode, speed: policy.executionSpeed },
+      );
       return this.recordStep(session, {
         phase: 'awaiting_approval',
         status: 'awaiting_approval',
@@ -584,8 +621,11 @@ class ComputerUseEngine {
         element: expectedElement,
         action,
         observation: beforeObs,
+        statusMessage: shortStatus,
+        cursor: overlayCursor,
       });
     } else if (overlayCursor || shortStatus) {
+      session.statusMessage = shortStatus;
       windowsCompanionBridge.pushOverlayAnnotations(
         expectedElement
           ? [
@@ -928,6 +968,18 @@ class ComputerUseEngine {
           session.phase = 'completed';
           session.statusMessage = `${this.getPolicy().mode === 'guide' ? 'Guide' : 'Dry-Run'} turn complete (${session.actionCount} simulated step${session.actionCount === 1 ? '' : 's'}).`;
           session.finishedAt = Date.now();
+          break;
+        }
+
+        const stuckCheck = detectStuckActionLoop(session.steps, 3);
+        if (stuckCheck.stuck) {
+          session.phase = 'paused';
+          session.statusMessage = stuckCheck.reason || 'Paused: repeated actions produced no screen progress.';
+          windowsCompanionBridge.pushOverlayAnnotations([], shortenHudStatus(session.statusMessage, 58), {
+            mode: this.getPolicy().mode,
+            speed: this.getPolicy().executionSpeed,
+          });
+          eventBus.publish('computer_session_update', { sessionId: session.id, phase: 'paused', reason: session.statusMessage }, 'computer');
           break;
         }
 

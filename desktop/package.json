@@ -6,7 +6,10 @@
   "main": "main.cjs",
   "scripts": {
     "start": "electron .",
-    "build:rust": "cargo build --release --manifest-path rust-os-agent/Cargo.toml",
+    "setup:python": "pip install -r python-os-agent/requirements.txt",
+    "test:python": "python -m unittest discover -s python-os-agent -v",
+    "doctor:python": "python python-os-agent/edith_backend.py doctor",
+    "backend:python": "python python-os-agent/edith_backend.py",
     "build:win": "electron-builder --win nsis portable"
   },
   "dependencies": {
@@ -27,13 +30,19 @@
       "preload.cjs",
       "overlay.html",
       "win-native-agent.ps1",
+      "python-os-agent/*.py",
+      "python-os-agent/requirements.txt",
       "package.json",
       "README.md"
     ],
     "extraResources": [
       {
-        "from": "bin",
-        "to": "bin"
+        "from": "python-os-agent",
+        "to": "python-os-agent",
+        "filter": [
+          "*.py",
+          "requirements.txt"
+        ]
       },
       {
         "from": "../dist",

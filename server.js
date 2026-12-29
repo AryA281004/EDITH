@@ -2705,7 +2705,7 @@ var WindowsCompanionBridge = class {
     } else if (!this.companionInfo.clientType) {
       this.companionInfo.clientType = "python_companion";
     }
-    if (body.osEngine === "rust_win32_uia" || body.osEngine === "powershell_uia") {
+    if (body.osEngine === "python_win32_uia" || body.osEngine === "powershell_uia") {
       this.companionInfo.osEngine = body.osEngine;
     }
     if (Array.isArray(body.monitors)) {

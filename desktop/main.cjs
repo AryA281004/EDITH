@@ -28,7 +28,9 @@ if (!gotLock) {
 
 let mainWindow = null;
 let launcherWindow = null;
+let orbWindow = null;
 let overlayWindow = null;
+let orbVisible = true;
 let tray = null;
 let serverChild = null;
 let nativeWorker = null;
@@ -41,6 +43,9 @@ let captureInFlight = false;
 let lastFrameHash = '';
 let currentMode = 'dry_run';
 let currentSpeed = 'normal';
+let captureScope = 'whole_screen';
+let targetAppName = '';
+let excludePasswordFields = true;
 let excludedApps = [...DEFAULT_EXCLUDED_APPS];
 
 const workerPending = new Map();
@@ -128,13 +133,53 @@ function isExcludedProcess(name) {
   return excludedApps.some((p) => p && lower.includes(String(p).toLowerCase()));
 }
 
-function resolveRustBinaryPath() {
-  const exe = process.platform === 'win32' ? 'edith-os-agent.exe' : 'edith-os-agent';
+function resolvePythonExecutable() {
+  const candidates = [];
+  if (process.env.EDITH_PYTHON_EXECUTABLE) {
+    candidates.push({ cmd: process.env.EDITH_PYTHON_EXECUTABLE, prefixArgs: [] });
+  }
+  const venvDirs = [
+    path.join(__dirname, 'python-os-agent', '.venv'),
+    path.join(process.resourcesPath || __dirname, 'python-os-agent', '.venv'),
+  ];
+  for (const dir of venvDirs) {
+    const pyExe = process.platform === 'win32'
+      ? path.join(dir, 'Scripts', 'python.exe')
+      : path.join(dir, 'bin', 'python');
+    if (fs.existsSync(pyExe)) {
+      candidates.push({ cmd: pyExe, prefixArgs: [] });
+    }
+  }
+  if (process.platform === 'win32') {
+    candidates.push({ cmd: 'py', prefixArgs: ['-3'] });
+    candidates.push({ cmd: 'python', prefixArgs: [] });
+  } else {
+    candidates.push({ cmd: 'python3', prefixArgs: [] });
+    candidates.push({ cmd: 'python', prefixArgs: [] });
+  }
+
+  const { spawnSync } = require('child_process');
+  for (const cand of candidates) {
+    try {
+      const check = spawnSync(cand.cmd, [...cand.prefixArgs, '-c', 'import sys; print(sys.executable)'], {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 2500,
+      });
+      if (check.status === 0 && String(check.stdout || '').trim()) {
+        return cand;
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+  return null;
+}
+
+function resolvePythonAgentScript() {
   const candidates = [
-    path.join(__dirname, 'bin', exe),
-    path.join(__dirname, 'rust-os-agent', 'target', 'release', exe),
-    path.join(process.resourcesPath || __dirname, 'bin', exe),
-    path.join(process.resourcesPath || __dirname, exe),
+    path.join(__dirname, 'python-os-agent', 'agent.py'),
+    path.join(process.resourcesPath || __dirname, 'python-os-agent', 'agent.py'),
   ];
   return candidates.find((p) => fs.existsSync(p)) || null;
 }
@@ -142,12 +187,19 @@ function resolveRustBinaryPath() {
 function startWindowsNativeWorker() {
   if (process.platform !== 'win32' || nativeWorker) return;
 
-  const rustBin = resolveRustBinaryPath();
-  if (rustBin) {
-    nativeEngineKind = 'rust_win32_uia';
-    nativeWorker = spawn(rustBin, [], {
+  const pyScript = resolvePythonAgentScript();
+  const pyExec = pyScript ? resolvePythonExecutable() : null;
+
+  if (pyScript && pyExec) {
+    nativeEngineKind = 'python_win32_uia';
+    nativeWorker = spawn(pyExec.cmd, [...pyExec.prefixArgs, '-u', pyScript], {
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
+      env: {
+        ...process.env,
+        PYTHONUTF8: '1',
+        PYTHONIOENCODING: 'utf-8',
+      },
     });
   } else {
     const scriptPath = fs.existsSync(path.join(__dirname, 'win-native-agent.ps1'))
@@ -164,6 +216,10 @@ function startWindowsNativeWorker() {
   }
 
   let stdoutBuf = '';
+  nativeWorker.stderr.on('data', (chunk) => {
+    const text = chunk.toString('utf8').trim();
+    if (text) console.error(`[E.D.I.T.H. ${nativeEngineKind}]`, text);
+  });
   nativeWorker.stdout.on('data', (chunk) => {
     stdoutBuf += chunk.toString('utf8');
     const lines = stdoutBuf.split(/\r?\n/);
@@ -177,7 +233,7 @@ function startWindowsNativeWorker() {
           continue;
         }
         if (msg.event === 'emergency_stop') {
-          const reason = String(msg.reason || 'Global Double-Esc from native Rust hook');
+          const reason = String(msg.reason || 'Global Double-Esc from native OS hook');
           updateOverlay({ annotations: [], statusMessage: `STOPPED — ${reason}` });
           if (wsClient && wsClient.readyState === WebSocket.OPEN) {
             wsClient.send(JSON.stringify({ type: 'emergency_stop', reason }));
@@ -258,6 +314,10 @@ async function captureDesktopObservation() {
     const raw = await callNativeWorker('observe', {
       mode: currentMode,
       includeScreenshot: true,
+      excludedApps,
+      captureScope,
+      targetAppName,
+      excludePasswordFields,
     });
     if (raw && (raw.activeApp || Array.isArray(raw.elements))) uiaInfo = raw;
   }
@@ -289,13 +349,13 @@ async function captureDesktopObservation() {
   let changed = false;
   let frameHash = uiaInfo.frameHash || '';
 
-  if (uiaInfo.engine === 'rust_win32_uia') {
+  if (uiaInfo.engine === 'python_win32_uia') {
     changed = Boolean(uiaInfo.frameChanged);
     if (uiaInfo.screenshotDataUrl) {
       screenshotDataUrl = uiaInfo.screenshotDataUrl;
       if (frameHash) lastFrameHash = frameHash;
     } else if (!lastFrameHash) {
-      // Fallback initial frame via Electron desktopCapturer if Rust had not emitted one yet
+      // Fallback initial frame via Electron desktopCapturer if Python returned metadata only
       const sources = await desktopCapturer.getSources({
         types: ['screen'],
         thumbnailSize: { width: 1280, height: 720 },
@@ -396,9 +456,31 @@ async function ensureLocalServerStarted() {
     env.NODE_ENV = 'production';
     serverChild = spawn(process.execPath, [packagedServerJs], { env, cwd: path.dirname(packagedServerJs), stdio: 'pipe', windowsHide: true });
   } else if (fs.existsSync(devServerTs)) {
-    const isWin = process.platform === 'win32';
-    const cmd = isWin ? 'npx.cmd' : 'npx';
-    serverChild = spawn(cmd, ['tsx', 'server.ts'], { env, cwd: rootDir, stdio: 'pipe', windowsHide: true });
+    const tsxCli = path.join(rootDir, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+    const nodeExe = process.env.EDITH_NODE_EXECUTABLE || 'node';
+
+    if (!fs.existsSync(tsxCli)) {
+      throw new Error(`Local TSX CLI not found: ${tsxCli}. Run npm install in the project root.`);
+    }
+
+    serverChild = spawn(nodeExe, [tsxCli, 'server.ts'], {
+      env,
+      cwd: rootDir,
+      stdio: 'pipe',
+      windowsHide: true,
+    });
+
+    serverChild.on('error', (error) => {
+      console.error('[E.D.I.T.H. Desktop] Local server process failed:', error);
+    });
+
+    serverChild.stdout.on('data', (data) => {
+      console.log('[E.D.I.T.H. Server]', data.toString());
+    });
+
+    serverChild.stderr.on('data', (data) => {
+      console.error('[E.D.I.T.H. Server]', data.toString());
+    });
   } else {
     throw new Error('Could not locate E.D.I.T.H. server.ts or packaged server.js');
   }
@@ -436,11 +518,11 @@ function connectCompanionSocket() {
             monitors: obs.monitors,
             activeApp: obs.activeApp,
             capabilities:
-              nativeEngineKind === 'rust_win32_uia'
+              nativeEngineKind === 'python_win32_uia'
                 ? [
-                    'rust_win32_uia',
-                    'rust_gdi_capture',
-                    'rust_ll_hooks',
+                    'python_win32_uia',
+                    'win32_gdi_capture',
+                    'win32_ll_hooks',
                     'window_management',
                     'native_clipboard',
                     'start_menu_apps',
@@ -515,12 +597,16 @@ function connectCompanionSocket() {
           currentSpeed = p.executionSpeed;
           scheduleHeartbeat();
         }
+        if (typeof p.captureScope === 'string') captureScope = p.captureScope;
+        if (typeof p.targetAppName === 'string') targetAppName = p.targetAppName;
+        if (typeof p.excludePasswordFields === 'boolean') excludePasswordFields = p.excludePasswordFields;
         if (Array.isArray(p.excludedApps)) {
           excludedApps = p.excludedApps.map(String).filter(Boolean);
         }
         await callNativeWorker('sync_mode', {
           mode: currentMode,
           driveActive: currentMode === 'drive',
+          excludedApps,
         });
         return;
       }
@@ -680,8 +766,8 @@ function createMainWindow() {
 function createLauncherWindow() {
   const primary = screen.getPrimaryDisplay();
   const wa = primary.workArea || primary.bounds;
-  const width = 580;
-  const height = 186;
+  const width = 600;
+  const height = 228;
   const x = Math.round(wa.x + (wa.width - width) / 2);
   const y = Math.round(wa.y + wa.height - height - 20);
 
@@ -716,6 +802,56 @@ function createLauncherWindow() {
   });
 }
 
+function createOrbWindow() {
+  const primary = screen.getPrimaryDisplay();
+  const wa = primary.workArea || primary.bounds;
+  const size = 88;
+  const x = Math.round(wa.x + wa.width - size - 20);
+  const y = Math.round(wa.y + wa.height - size - 24);
+
+  orbWindow = new BrowserWindow({
+    x,
+    y,
+    width: size,
+    height: size,
+    frame: false,
+    transparent: true,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: false,
+    hasShadow: false,
+    show: orbVisible,
+    title: 'E.D.I.T.H. Orb',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  orbWindow.setAlwaysOnTop(true, 'floating');
+  orbWindow.loadURL(`${activeServerUrl}/orb`);
+  orbWindow.on('close', (e) => {
+    if (!shuttingDown) {
+      e.preventDefault();
+      orbVisible = false;
+      orbWindow.hide();
+    }
+  });
+}
+
+function setOrbWindowVisible(nextVisible) {
+  orbVisible = Boolean(nextVisible);
+  if (!orbWindow || orbWindow.isDestroyed()) {
+    if (orbVisible) createOrbWindow();
+    return orbVisible;
+  }
+  if (orbVisible) orbWindow.showInactive();
+  else orbWindow.hide();
+  return orbVisible;
+}
+
 function toggleLauncherBar(action = 'focus_input') {
   if (!launcherWindow || launcherWindow.isDestroyed()) {
     createLauncherWindow();
@@ -745,6 +881,7 @@ function createTray() {
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: 'Quick Command Bar (Ctrl+Shift+Space)', click: () => toggleLauncherBar('focus_input') },
+      { label: 'Toggle Floating Orb', click: () => setOrbWindowVisible(!orbVisible) },
       { label: 'Toggle Live Voice (Ctrl+Shift+V)', click: () => toggleLauncherBar('toggle_live') },
       { label: 'Open E.D.I.T.H. Workspace (Ctrl+Shift+O)', click: () => { mainWindow?.show(); mainWindow?.focus(); } },
       { label: 'Emergency Stop (Ctrl+Alt+Esc)', click: () => triggerGlobalStop('Tray Emergency Stop') },
@@ -779,6 +916,7 @@ app.whenReady().then(async () => {
   startWindowsNativeWorker();
   createOverlayWindow();
   createLauncherWindow();
+  createOrbWindow();
   createMainWindow();
   createTray();
   connectCompanionSocket();
@@ -809,6 +947,7 @@ app.whenReady().then(async () => {
     excludedApps,
     currentMode,
     currentSpeed,
+    orbVisible,
   }));
 
   ipcMain.handle('edith:capture-desktop', async () => {
@@ -843,6 +982,18 @@ app.whenReady().then(async () => {
     if (launcherWindow && !launcherWindow.isDestroyed()) launcherWindow.hide();
     return { ok: true };
   });
+
+  ipcMain.handle('edith:toggle-launcher', (_event, action) => {
+    toggleLauncherBar(String(action || 'toggle_visibility'));
+    return { ok: true };
+  });
+
+  ipcMain.handle('edith:set-orb-visible', (_event, visible) => {
+    const shown = setOrbWindowVisible(visible);
+    return { ok: true, visible: shown };
+  });
+
+  ipcMain.handle('edith:get-orb-visible', () => ({ ok: true, visible: orbVisible }));
 
   ipcMain.handle('edith:open-workspace', () => {
     if (launcherWindow && !launcherWindow.isDestroyed()) launcherWindow.hide();

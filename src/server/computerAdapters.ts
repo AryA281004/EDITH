@@ -486,7 +486,7 @@ export class WindowsCompanionBridge {
     osVersion?: string;
     version?: string;
     clientType?: 'electron_desktop' | 'python_companion' | 'unknown';
-    osEngine?: 'rust_win32_uia' | 'powershell_uia' | 'unknown';
+    osEngine?: 'python_win32_uia' | 'powershell_uia' | 'unknown';
     monitors: MonitorInfo[];
     activeApp: ActiveAppInfo | null;
     capabilities: string[];
@@ -588,7 +588,7 @@ export class WindowsCompanionBridge {
     } else if (!this.companionInfo.clientType) {
       this.companionInfo.clientType = 'python_companion';
     }
-    if (body.osEngine === 'rust_win32_uia' || body.osEngine === 'powershell_uia') {
+    if (body.osEngine === 'python_win32_uia' || body.osEngine === 'powershell_uia') {
       this.companionInfo.osEngine = body.osEngine;
     }
     if (Array.isArray(body.monitors)) {
@@ -725,6 +725,9 @@ export class WindowsCompanionBridge {
         mode: policy.mode,
         executionSpeed: policy.executionSpeed,
         excludedApps: policy.excludedApps,
+        captureScope: policy.captureScope,
+        targetAppName: policy.targetAppName,
+        excludePasswordFields: policy.excludePasswordFields,
       },
     });
     if (this.wsSend) {

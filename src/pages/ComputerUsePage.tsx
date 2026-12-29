@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { ComputerLivePanel } from '../components/ComputerLivePanel';
+import { detectMachineOsLabel, MachineSetupCard } from '../components/MachineSetupCard';
 import {
   DoubleEscDetector,
   EXECUTION_MODE_META,
@@ -69,7 +70,10 @@ declare global {
       triggerEmergencyStop: (reason?: string) => Promise<{ ok: boolean }>;
       setOverlayVisible: (visible: boolean) => Promise<{ ok: boolean }>;
       hideLauncher?: () => Promise<{ ok: boolean }>;
+      toggleLauncher?: (action?: 'toggle_visibility' | 'toggle_live' | 'focus_input') => Promise<{ ok: boolean }>;
       openWorkspace?: () => Promise<{ ok: boolean }>;
+      setOrbVisible?: (visible: boolean) => Promise<{ ok: boolean; visible?: boolean }>;
+      getOrbVisible?: () => Promise<{ ok: boolean; visible?: boolean }>;
       onLauncherTrigger?: (cb: (data: { action?: string }) => void) => () => void;
     };
   }
@@ -79,7 +83,7 @@ interface CompanionStatus {
   status: 'attached' | 'not_attached';
   transport: string;
   clientType?: 'electron_desktop' | 'python_companion' | 'unknown' | 'none';
-  osEngine?: 'rust_win32_uia' | 'powershell_uia' | 'unknown' | 'none';
+  osEngine?: 'python_win32_uia' | 'powershell_uia' | 'unknown' | 'none';
   secretConfigured: boolean;
   runtimePairingActive?: boolean;
   pairingCreatedAt?: number | null;
@@ -127,6 +131,7 @@ export function ComputerUsePage() {
   const [pairingResult, setPairingResult] = useState<{ token: string; serverUrl: string; launchCommand: string } | null>(null);
   const [pairingBusy, setPairingBusy] = useState(false);
   const [copiedPair, setCopiedPair] = useState(false);
+  const [orbVisible, setOrbVisible] = useState(false);
   const isElectronDesktop = typeof window !== 'undefined' && Boolean(window.edithDesktop?.isDesktopApp);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -156,6 +161,11 @@ export function ComputerUsePage() {
 
   useEffect(() => {
     void fetchStatus();
+    if (window.edithDesktop?.getOrbVisible) {
+      void window.edithDesktop.getOrbVisible().then((res) => {
+        if (typeof res?.visible === 'boolean') setOrbVisible(res.visible);
+      });
+    }
     const id = window.setInterval(fetchStatus, 1800);
     return () => window.clearInterval(id);
   }, [fetchStatus]);
@@ -501,8 +511,46 @@ export function ComputerUsePage() {
   const elements: DetectedElement[] = observation?.elements || [];
   const annotations = session?.annotations || [];
 
+  const handleToggleOrb = async () => {
+    if (!window.edithDesktop?.setOrbVisible) return;
+    const next = !orbVisible;
+    const res = await window.edithDesktop.setOrbVisible(next);
+    if (res?.ok) {
+      setOrbVisible(typeof res.visible === 'boolean' ? res.visible : next);
+      toast.success(next ? 'Floating Orb shown on desktop' : 'Floating Orb hidden');
+    }
+  };
+
+  const machineOsLabel = detectMachineOsLabel(
+    typeof window !== 'undefined' ? window.edithDesktop?.platform : null,
+    status?.windowsCompanion.osVersion,
+  );
+  const accessibilityReady =
+    status?.windowsCompanion.status === 'attached' &&
+    (status.windowsCompanion.osEngine === 'python_win32_uia' ||
+      status.windowsCompanion.capabilities.includes('win32_sendinput') ||
+      status.windowsCompanion.capabilities.includes('uia_handles'));
+  const screenRecordingReady =
+    status?.windowsCompanion.status === 'attached' ||
+    Boolean(observation?.screenshotDataUrl) ||
+    Boolean(status?.observer.chromiumAvailable) ||
+    sharingScreen;
+
   return (
     <div className="p-4 sm:p-5 space-y-4 max-w-[1600px] mx-auto">
+      {/* Machine Setup Readiness Card */}
+      <MachineSetupCard
+        osLabel={machineOsLabel}
+        accessibilityReady={accessibilityReady}
+        accessibilityHint={isElectronDesktop ? 'Connecting Python OS bridge…' : 'Attach desktop app'}
+        screenRecordingReady={screenRecordingReady}
+        screenRecordingHint="Click Share Screen or attach desktop app"
+        onRefresh={fetchStatus}
+        isElectronDesktop={isElectronDesktop}
+        orbVisible={orbVisible}
+        onToggleOrb={handleToggleOrb}
+      />
+
       {/* Top Toolbar */}
       <div
         className="rounded-2xl border p-3.5 flex flex-wrap items-center justify-between gap-3"
@@ -524,8 +572,8 @@ export function ComputerUsePage() {
                 style={{ borderColor: 'var(--color-border)', color: status?.windowsCompanion.status === 'attached' ? 'var(--color-success)' : 'var(--color-text-secondary)' }}
               >
                 {status?.windowsCompanion.status === 'attached'
-                  ? status.windowsCompanion.osEngine === 'rust_win32_uia'
-                    ? 'Desktop OS: Rust Native'
+                  ? status.windowsCompanion.osEngine === 'python_win32_uia'
+                    ? 'Desktop OS: Python Win32/UIA'
                     : status.windowsCompanion.clientType === 'electron_desktop'
                       ? 'Desktop OS: Attached (Electron)'
                       : 'Win Companion: Attached'
@@ -1217,7 +1265,7 @@ export function ComputerUsePage() {
                   </div>
 
                   <p style={{ color: 'var(--color-text-secondary)' }}>
-                    Runs a compiled native Rust Win32/UIA daemon (<code>desktop/rust-os-agent</code>) strictly over a local OS pipe inside the Electron desktop app for multi-monitor GDI capture, <code>WH_KEYBOARD_LL</code>/<code>WH_MOUSE_LL</code> safety hooks, window control, native clipboard, Start Menu launch, and hardware volume/media — opening <strong>zero inbound firewall ports</strong>.
+                    Runs a native Python Win32/UIA daemon (<code>desktop/python-os-agent</code>, with PowerShell fallback) strictly over a local OS pipe inside the Electron desktop app for multi-monitor GDI capture, <code>WH_KEYBOARD_LL</code>/<code>WH_MOUSE_LL</code> safety hooks, window control, native clipboard, Start Menu launch, and hardware volume/media — opening <strong>zero inbound firewall ports</strong>.
                   </p>
 
                   <div
@@ -1225,10 +1273,15 @@ export function ComputerUsePage() {
                     style={{ background: 'var(--color-surface)', borderColor: 'var(--color-border)' }}
                   >
                     <div>Local OS App: <span style={{ color: 'var(--color-accent)' }}>npm run desktop</span></div>
-                    <div>Build Rust Engine: <span style={{ color: 'var(--color-accent)' }}>npm --prefix desktop run build:rust</span></div>
+                    <div>Python OS Deps: <span style={{ color: 'var(--color-accent)' }}>npm --prefix desktop run setup:python</span></div>
                     <div>Build Windows .exe: <span style={{ color: 'var(--color-accent)' }}>npm run desktop:build</span></div>
                     <div style={{ color: 'var(--color-text-tertiary)' }}>
-                      Engine: {status?.windowsCompanion.osEngine === 'rust_win32_uia' ? 'Rust Win32/UIA' : status?.windowsCompanion.osEngine || 'none'} · Host: {status?.windowsCompanion.hostName || 'none'} · Secret: {status?.windowsCompanion.secretConfigured ? 'set' : 'not set'}
+                      Engine:{' '}
+                      {status?.windowsCompanion.osEngine === 'python_win32_uia'
+                        ? 'Python Win32/UIA'
+                        : status?.windowsCompanion.osEngine || 'none'}{' '}
+                      · Host: {status?.windowsCompanion.hostName || 'none'} · Secret:{' '}
+                      {status?.windowsCompanion.secretConfigured ? 'set' : 'not set'}
                     </div>
                     <div style={{ color: 'var(--color-success)' }}>
                       Firewall: 0 Inbound Ports (Local Stdio Pipe + Outbound WS Only)

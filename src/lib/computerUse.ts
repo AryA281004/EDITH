@@ -1572,6 +1572,61 @@ export function detectUserTakeControl(opts: {
   return dist > Math.max(4, opts.tolerancePx);
 }
 
+const STUCK_LOOP_IGNORED_ACTIONS = new Set<ComputerActionKind>([
+  'wait',
+  'capture_screen',
+  'done',
+  'say',
+  'note',
+  'point',
+  'scroll',
+  'list_windows',
+  'list_apps',
+  'system_info',
+]);
+
+/**
+ * Detects Freefall-style infinite retry loops when the newest `threshold` steps
+ * repeat the exact same action signature without progressing or verifying.
+ */
+export function detectStuckActionLoop(
+  stepsNewestFirst: readonly ComputerStepRecord[],
+  threshold = 3,
+): { stuck: boolean; repeatCount: number; signature?: string; reason?: string } {
+  const cap = Math.max(2, Math.round(threshold));
+  if (stepsNewestFirst.length < cap) {
+    return { stuck: false, repeatCount: 0 };
+  }
+
+  const windowSteps = stepsNewestFirst.slice(0, cap);
+  let sharedSig: string | null = null;
+
+  for (const step of windowSteps) {
+    const a = step.action;
+    if (!a || STUCK_LOOP_IGNORED_ACTIONS.has(a.action)) {
+      return { stuck: false, repeatCount: 0 };
+    }
+    if (step.status === 'simulated' || step.status === 'guided' || step.status === 'skipped') {
+      return { stuck: false, repeatCount: 0 };
+    }
+    const noProgress = step.status === 'error' || step.verification?.verified === false;
+    if (!noProgress) {
+      return { stuck: false, repeatCount: 0 };
+    }
+    const sig = `${a.action}|${a.elementIndex ?? ''}|${a.x ?? ''},${a.y ?? ''}|${a.key ?? ''}|${a.windowFilter ?? ''}|${a.text ?? ''}`;
+    if (sharedSig === null) sharedSig = sig;
+    else if (sig !== sharedSig) return { stuck: false, repeatCount: 0 };
+  }
+
+  const label = windowSteps[0]?.rawCommand || windowSteps[0]?.action?.action || 'action';
+  return {
+    stuck: true,
+    repeatCount: cap,
+    signature: sharedSig ?? undefined,
+    reason: `Paused: "${label}" repeated ${cap} times without observable screen progress.`,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // JSON Extraction & Policy Patch Sanitizer
 // ---------------------------------------------------------------------------

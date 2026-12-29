@@ -8,6 +8,7 @@ import {
   computeDownscaledSize,
   computeElementIdentityHash,
   computeFrameSignature,
+  detectStuckActionLoop,
   detectUserTakeControl,
   evaluateComputerActionSafety,
   framesMeaningfullyDiffer,
@@ -18,15 +19,16 @@ import {
   sanitizeComputerPolicyPatch,
   validateComputerAction,
   wrapUntrustedScreenData,
+  type ComputerStepRecord,
   type DetectedElement,
   type ScreenObservation,
 } from './computerUse';
+import { windowsCompanionBridge, WindowsCompanionBridge } from '../server/computerAdapters';
 import { StreamingCommandParser, parseCommandLine, tryParseInstantCommand } from './freefallProtocol';
 import { selectProviderAndModel, selectVisionModel } from './providers';
 import { isLoopbackAddress, verifyMcpAuth } from '../server/mcpServer';
 import { loadState, saveState } from '../server/db';
 import { computerEngine } from '../server/computerEngine';
-import { WindowsCompanionBridge } from '../server/computerAdapters';
 
 function makeElement(overrides: Partial<DetectedElement> = {}): DetectedElement {
   const base: DetectedElement = {
@@ -397,8 +399,8 @@ test('WindowsCompanionBridge supports Electron desktop pairing tokens, HMAC enve
         osVersion: 'Windows_NT 10.0',
         version: '1.0.0',
         clientType: 'electron_desktop',
-        osEngine: 'rust_win32_uia',
-        capabilities: ['electron_desktop_capturer', 'rust_win32_uia', 'win32_sendinput'],
+        osEngine: 'python_win32_uia',
+        capabilities: ['electron_desktop_capturer', 'python_win32_uia', 'win32_sendinput'],
       },
       DEFAULT_COMPUTER_POLICY,
     );
@@ -407,7 +409,7 @@ test('WindowsCompanionBridge supports Electron desktop pairing tokens, HMAC enve
     assert.equal(st.status, 'attached');
     assert.equal(st.transport, 'websocket');
     assert.equal(st.clientType, 'electron_desktop');
-    assert.equal(st.osEngine, 'rust_win32_uia');
+    assert.equal(st.osEngine, 'python_win32_uia');
     assert.equal(st.hostName, 'WIN-WORKSTATION');
 
     bridge.pushOverlayAnnotations([{ id: 'ann-1', label: 'Click Save', normalizedBox: { x: 100, y: 100, w: 80, h: 40 } }], 'Guiding');
@@ -429,7 +431,7 @@ test('WindowsCompanionBridge supports Electron desktop pairing tokens, HMAC enve
   }
 });
 
-test('Whole-PC Rust OS commands parse cleanly and enforce fail-closed firewall/safety rules', async () => {
+test('Whole-PC Python OS commands parse cleanly and enforce fail-closed firewall/safety rules', async () => {
   const mustParse = (cmd: string) => {
     const res = parseCommandLine(cmd);
     assert.ok('ok' in res && res.ok, `Expected "${cmd}" to parse`);
@@ -542,11 +544,12 @@ test('Whole-PC Rust OS commands parse cleanly and enforce fail-closed firewall/s
         hostName: 'FIREWALL-SAFE-PC',
         osVersion: 'Windows_NT 10.0',
         clientType: 'electron_desktop',
-        osEngine: 'rust_win32_uia',
-        capabilities: ['rust_win32_uia', 'rust_gdi_capture', 'rust_ll_hooks', 'firewall_zero_ports'],
+        osEngine: 'python_win32_uia',
+        capabilities: ['python_win32_uia', 'win32_gdi_capture', 'win32_ll_hooks', 'firewall_zero_ports'],
       },
       drivePolicy,
     );
+    assert.equal(bridge.getStatus().osEngine, 'python_win32_uia');
     assert.ok(bridge.getStatus().capabilities.includes('firewall_zero_ports'));
 
     const actionPromise = bridge.sendAction(mustParse('system info'), false, 'drive');
@@ -654,6 +657,88 @@ test('ExecutionSpeed profiles keep Live <= 1 FPS and resolve spatial & focused t
   });
   assert.equal(buySafety.requiresApproval, true);
   assert.equal(buySafety.tier, 'critical');
+});
+
+test('detectStuckActionLoop pauses after 3 repeated non-progress actions and ignores scrolls/simulations', () => {
+  const baseClick = { action: 'click_element' as const, elementIndex: 2, reasonSummary: 'Click Save', expectedOutcome: 'Saved' };
+  const makeStep = (idx: number, verified: boolean, status: ComputerStepRecord['status'] = 'ok'): ComputerStepRecord => ({
+    id: `s-${idx}`,
+    index: idx,
+    ts: idx * 1000,
+    phase: 'verify',
+    status,
+    mode: 'drive',
+    summary: 'Step',
+    action: baseClick,
+    verification: { verified, confidence: verified ? 0.9 : 0.2, note: '' },
+    durationMs: 20,
+  });
+
+  // 3 failed/unverified identical clicks -> stuck
+  const stuckRes = detectStuckActionLoop([makeStep(3, false), makeStep(2, false), makeStep(1, false)], 3);
+  assert.equal(stuckRes.stuck, true);
+  assert.equal(stuckRes.repeatCount, 3);
+  assert.match(stuckRes.reason || '', /3 times/i);
+
+  // If newest step verified progress -> not stuck
+  assert.equal(detectStuckActionLoop([makeStep(3, true), makeStep(2, false), makeStep(1, false)], 3).stuck, false);
+
+  // Simulated dry_run/guide steps do not trip stuck detector
+  assert.equal(
+    detectStuckActionLoop(
+      [makeStep(3, false, 'simulated'), makeStep(2, false, 'simulated'), makeStep(1, false, 'simulated')],
+      3,
+    ).stuck,
+    false,
+  );
+});
+
+test('ComputerUseEngine emits virtual cursor and clipped status to overlay even in dry_run and point actions', async () => {
+  const s = loadState();
+  const snapPolicy = structuredClone(s.computerPolicy);
+  const sent: string[] = [];
+  const detach = windowsCompanionBridge.attachWebSocket((json) => sent.push(json));
+  try {
+    s.computerPolicy = { ...DEFAULT_COMPUTER_POLICY, mode: 'dry_run', executionSpeed: 'fast' };
+    saveState();
+    windowsCompanionBridge.recordHeartbeat(
+      {
+        hostName: 'WIN-OVERLAY-TEST',
+        osVersion: 'Windows_NT 10.0',
+        clientType: 'electron_desktop',
+        osEngine: 'python_win32_uia',
+        observation: makeObservation([makeElement({ index: 1, handle: '#1', box: { x: 100, y: 120, w: 120, h: 36 }, normalizedBox: { x: 78, y: 167, w: 94, h: 50 } })]),
+      },
+      s.computerPolicy,
+    );
+
+    const step = await computerEngine.executeSingleAction(
+      {
+        action: 'click',
+        x: 500,
+        y: 500,
+        normalized: true,
+        reasonSummary: 'Preview normalized click at center',
+        expectedOutcome: 'Highlighted',
+      },
+      { adapter: 'windows_companion' },
+    );
+    assert.equal(step.status, 'simulated');
+
+    const overlayMsgs = sent
+      .map((raw) => JSON.parse(raw) as { kind: string; payload: { type?: string; statusMessage?: string; cursor?: { x: number; y: number; clicking?: boolean } } })
+      .filter((m) => m.kind === 'observe' && m.payload?.type === 'overlay_update');
+    assert.ok(overlayMsgs.length >= 1);
+    const lastOverlay = overlayMsgs[overlayMsgs.length - 1];
+    assert.equal(lastOverlay.payload.cursor?.x, 500);
+    assert.equal(lastOverlay.payload.cursor?.y, 500);
+    assert.equal(lastOverlay.payload.cursor?.clicking, true);
+    assert.equal(lastOverlay.payload.statusMessage, 'Preview normalized click at center');
+  } finally {
+    detach();
+    s.computerPolicy = snapPolicy;
+    saveState();
+  }
 });
 
 

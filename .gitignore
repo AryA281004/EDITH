@@ -7,3 +7,7 @@ coverage/
 .env*
 !.env.example
 .edith-data/
+desktop/python-os-agent/.venv/
+**/__pycache__/
+*.py[cod]
+dist-desktop/

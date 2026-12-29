@@ -200,3 +200,45 @@ test('LiveResumptionState tracks handles and respects closedByUser and retry bud
   assert.equal(shouldAttemptLiveReconnect(state), false);
 });
 
+test('mapLiveToolCallToAction maps Skydive/Freefall desktop tools through strict validator', () => {
+  const drag = mapLiveToolCallToAction('computer_drag', { x: 100, y: 200, x2: 500, y2: 600 });
+  assert.equal(drag.ok, true);
+  if (drag.ok) {
+    assert.equal(drag.value.action, 'drag');
+    assert.equal(drag.value.normalized, true);
+  }
+
+  const pt = mapLiveToolCallToAction('computer_point', { x: 320, y: 440, text: 'Click Publish here' });
+  assert.equal(pt.ok, true);
+  if (pt.ok) {
+    assert.equal(pt.value.action, 'point');
+    assert.equal(pt.value.text, 'Click Publish here');
+  }
+
+  const winClose = mapLiveToolCallToAction('computer_window_control', { op: 'close', windowFilter: 'Notepad' });
+  assert.equal(winClose.ok, true);
+  if (winClose.ok) {
+    assert.equal(winClose.value.action, 'close_window');
+    assert.equal(winClose.value.windowFilter, 'Notepad');
+  }
+
+  const badWin = mapLiveToolCallToAction('computer_window_control', { op: 'destroy_all' });
+  assert.equal(badWin.ok, false);
+
+  const clipSecret = mapLiveToolCallToAction('computer_clipboard', {
+    op: 'write',
+    text: 'sk-123456789012345678901234',
+  });
+  assert.equal(clipSecret.ok, false);
+
+  const vol = mapLiveToolCallToAction('computer_media', { volumeLevel: 35 });
+  assert.equal(vol.ok, true);
+  if (vol.ok) {
+    assert.equal(vol.value.action, 'set_volume');
+    assert.equal(vol.value.volumeLevel, 35);
+  }
+
+  assert.equal(mapLiveToolCallToAction('computer_list_apps', {}).ok, true);
+  assert.equal(mapLiveToolCallToAction('computer_system_info', {}).ok, true);
+});
+

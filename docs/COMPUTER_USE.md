@@ -19,7 +19,7 @@ Commands are parsed **line-by-line as the LLM streams them** (`StreamingCommandP
 
 - Pointer & Keyboard: `move X Y`, `click X Y`, `double X Y`, `right-click X Y`, `drag X1 Y1 X2 Y2`, `scroll X Y DX DY`, `type "text"`, `press Key[+Key]`, `hold Key`, `release Key`, `wait MS`
 - Accessibility / DOM Handles (revalidated before execution): `click #N`, `focus #N`, `type #N "text"`
-- Whole-PC Windows, Clipboard, Apps & Media (Rust OS Engine): `list windows`, `focus window "Title"`, `minimize window "Title"`, `maximize window "Title"`, `restore window "Title"`, `close window "Title"` (Approval Bell), `clipboard read`, `clipboard write "text"`, `list apps`, `media play_pause|next|prev|stop|mute|vol_up|vol_down`, `set volume 0-100`, `system info`, `lock screen` (Approval Bell)
+- Whole-PC Windows, Clipboard, Apps & Media (Python OS Engine): `list windows`, `focus window "Title"`, `minimize window "Title"`, `maximize window "Title"`, `restore window "Title"`, `close window "Title"` (Approval Bell), `clipboard read`, `clipboard write "text"`, `list apps`, `media play_pause|next|prev|stop|mute|vol_up|vol_down`, `set volume 0-100`, `system info`, `lock screen` (Approval Bell)
 - Perception & Control: `inspect X Y W H`, `open "URL"`, `open "app"`, `extract`, `point "instruction"`, `say "text"`, `note "text"`, `done "summary"`
 - Task Memory: `task add "desc"`, `task activate ID`, `task done ID`
 
@@ -29,18 +29,18 @@ Simple commands (`scroll down`, `next tab`, `zoom in`, `click #1`, `open downloa
 
 - **Default Safe Mode**: `dry_run`.
 - **Hosted Frame Consent**: Raw screenshots are never sent to hosted vision providers (NVIDIA, Gemini, OpenAI, Anthropic, OpenRouter) until the operator explicitly grants consent in **Computer Use → Safety**.
-- **Privacy Exclusions**: Password managers (`1password`, `bitwarden`, `keepass`, `lastpass`, `dashlane`) and password input fields are excluded from capture and autonomous interaction, and excluded window rectangles are blacked out directly in Rust GDI frames.
-- **Emergency Stop**: Pressing **Esc twice within 1 second** (global `WH_KEYBOARD_LL` Rust hook, or `Ctrl+Alt+Esc`, or **Stop (Esc×2)**) aborts the loop, releases held keys/buttons, and clears the companion queue.
-- **Firewall-Zero-Port Architecture**: `edith-os-agent` opens zero listening TCP/UDP sockets, never touches Windows Defender Firewall rules, and never launches `cmd.exe` — communicating strictly over anonymous local stdin/stdout pipes with Electron.
+- **Privacy Exclusions**: Password managers (`1password`, `bitwarden`, `keepass`, `lastpass`, `dashlane`) and password input fields are excluded from capture and autonomous interaction, and excluded window rectangles are blacked out directly in Python GDI frames.
+- **Emergency Stop**: Pressing **Esc twice within 1 second** (global `WH_KEYBOARD_LL` Python hook, or `Ctrl+Alt+Esc`, or **Stop (Esc×2)**) aborts the loop, releases held keys/buttons, and clears the companion queue.
+- **Firewall-Zero-Port Architecture**: `desktop/python-os-agent/agent.py` opens zero listening TCP/UDP sockets, never touches Windows Defender Firewall rules, and never launches `cmd.exe` — communicating strictly over anonymous local stdin/stdout pipes with Electron.
 - **Fail-Closed Approval Bell**: Destructive actions (delete, purchase/payment, AWS/cloud changes, downloads, outbound messages, form submits, `close_window`, `lock_screen`) pause and queue into E.D.I.T.H.'s existing Approval Bell.
 - **Zero Arbitrary Shell Exec**: All commands validate strictly against `validateComputerAction` and allowlists.
 - **Prompt Injection Fencing**: Screen text and accessibility trees are wrapped in `<<<UNTRUSTED_*>>>` delimiters and scrubbed with `redactSecrets`.
 
-## E.D.I.T.H. Desktop Application & Native Rust OS Engine
+## E.D.I.T.H. Desktop Application & Native Python OS Engine
 
-Running E.D.I.T.H. as a browser tab restricts control to the sandboxed browser viewport. To grant direct, firewall-safe Windows OS access (multi-monitor GDI capture, `WH_KEYBOARD_LL`/`WH_MOUSE_LL` hooks, COM UI Automation `#N` handles, window control, native clipboard, Start Menu apps, COM audio/media, click-through HUD overlays, and global `Ctrl+Alt+Esc` stop), run E.D.I.T.H. as a standalone **Electron + Rust Desktop Application** (`desktop/` + `desktop/rust-os-agent/`):
+Running E.D.I.T.H. as a browser tab restricts control to the sandboxed browser viewport. To grant direct, firewall-safe Windows OS access (multi-monitor GDI capture, `WH_KEYBOARD_LL`/`WH_MOUSE_LL` hooks, UI Automation `#N` handles, window control, native clipboard, Start Menu apps, CoreAudio volume/media, click-through HUD overlays, and global `Ctrl+Alt+Esc` stop), run E.D.I.T.H. as a standalone **Electron + Python Desktop Application** (`desktop/` + `desktop/python-os-agent/`):
 
-- **Local Standalone Mode** (compiles `desktop/rust-os-agent` via `cargo build --release` when Rust is installed, starts E.D.I.T.H., and attaches native OS control):
+- **Local Standalone Mode** (sets up `desktop/python-os-agent/.venv`, starts E.D.I.T.H., and attaches native Python Win32/UIA OS control):
   ```powershell
   npm run desktop
   ```

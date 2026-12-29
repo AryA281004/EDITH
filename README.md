@@ -24,16 +24,16 @@
 - **Three Modular Adapters**:
   1. **Browser Adapter** (Headless Chromium via Playwright with structured DOM/AX extraction, domain allowlists, and gated downloads).
   2. **Screen Observer** (`getDisplayMedia` / uploaded frames, read-only).
-  3. **Electron + Rust Windows Companion** (`desktop/` + `desktop/rust-os-agent/`, see below).
+  3. **Electron + Python Windows Companion** (`desktop/` + `desktop/python-os-agent/`, see below).
 - **Loopback MCP Server**: JSON-RPC 2.0 endpoint at `POST /api/computer/mcp` (plus stdio bridge `scripts/edith-mcp.ts`), restricted to loopback (`127.0.0.1`/`::1`) unless explicitly configured and gated by `EDITH_MCP_TOKEN`.
 
-### 3. Native Electron Desktop App & Firewall-Safe Rust OS Engine ([Desktop Docs](./desktop/README.md), [Rust Engine Docs](./desktop/rust-os-agent/README.md))
-- **Zero Inbound Ports / Firewall Untouched**: `desktop/rust-os-agent` (`edith-os-agent.exe`) opens **0 listening TCP/UDP sockets**, never alters Windows Defender Firewall rules, and never launches `cmd.exe` or PowerShell subprocesses. It communicates strictly with Electron over anonymous OS `stdin`/`stdout` pipes (`desktop/main.cjs`), while Electron connects outbound to E.D.I.T.H. over Bearer + HMAC-SHA256 authenticated WebSockets (`/api/computer/companion/ws`).
+### 3. Native Electron Desktop App & Firewall-Safe Python OS Engine ([Desktop Docs](./desktop/README.md))
+- **Zero Inbound Ports / Firewall Untouched**: `desktop/python-os-agent/agent.py` (`python_win32_uia`) opens **0 listening TCP/UDP sockets**, never alters Windows Defender Firewall rules, and never launches `cmd.exe` or PowerShell subprocesses. It communicates strictly with Electron over anonymous OS `stdin`/`stdout` pipes (`desktop/main.cjs`), while Electron connects outbound to E.D.I.T.H. over Bearer + HMAC-SHA256 authenticated WebSockets (`/api/computer/companion/ws`). (Automatic `win-native-agent.ps1` fallback remains intact if Python is unavailable.)
 - **Native Win32 Capabilities**:
-  - Multi-monitor GDI `BitBlt` + pure-Rust JPEG encoding (`jpeg-encoder`) with FNV-1a frame diffing and automatic blackout masking over excluded password-manager windows.
+  - Multi-monitor GDI `BitBlt` + `Pillow` JPEG encoding with frame diffing and automatic blackout masking over excluded password-manager windows.
   - Native low-level hooks (`WH_KEYBOARD_LL` + `WH_MOUSE_LL`) for global Double-Esc emergency stop (`release_all`) and physical takeover detection (`user_interrupt`) in `drive` mode.
-  - Direct COM `IUIAutomation` element handles (`#N`), `SendInput` pointer/keyboard dispatch, `EnumWindows` window management, RAII Unicode clipboard read/write (secret-scrubbed / secret-blocking), Start Menu `.lnk` discovery + direct `ShellExecuteW`, COM `IAudioEndpointVolume` master volume + hardware media keys, RAM/battery/uptime `system_info`, and `LockWorkStation()`.
-- **Click-Through Transparent HUD Overlay (`desktop/overlay.html`)** & System Tray + global `Ctrl+Alt+Esc` stop hotkey.
+  - UI Automation element handles (`#N`), `SendInput` pointer/keyboard dispatch, `EnumWindows` window management, Unicode clipboard read/write (secret-scrubbed / secret-blocking), Start Menu `.lnk` discovery + direct `ShellExecuteW`, `pycaw` CoreAudio `IAudioEndpointVolume` master volume + hardware media keys, RAM/battery/uptime `system_info`, and `LockWorkStation()`.
+- **Click-Through Transparent HUD Overlay (`desktop/overlay.html`)**, floating Quick Bar (`Ctrl+Shift+Space`), & System Tray + global `Ctrl+Alt+Esc` stop hotkey.
 
 ### 4. Spotify Playback & Voice/Mini-Player Control (`/spotify`)
 - **Persistent Global Mini-Player**: Track info, album art, play/pause, previous/next, like/save toggle, mute/volume slider, and device state visible across all workspace pages.
@@ -79,8 +79,8 @@ npm run build
 npm start
 ```
 
-### Windows Desktop App (Electron + Rust OS Engine)
-On a Windows PC (with Rust toolchain installed to compile `desktop/rust-os-agent`, or automatic `win-native-agent.ps1` fallback):
+### Windows Desktop App (Electron + Python OS Engine)
+On a Windows PC (with Python 3.10+ for `desktop/python-os-agent`, or automatic `win-native-agent.ps1` fallback):
 ```powershell
 npm run desktop
 ```
@@ -96,15 +96,10 @@ npm run desktop:build
 
 ### Verification Tests
 ```bash
-npx --yes tsx --test src/lib/computerUse.test.ts src/lib/edith.test.ts src/lib/spotify.test.ts
+npx --yes tsx --test src/lib/computerLive.test.ts src/lib/computerUse.test.ts src/lib/edith.test.ts src/lib/spotify.test.ts
+python -m unittest discover -s desktop/python-os-agent -v
 npm run lint
 npm run build
-```
-On Windows (to test and build the Rust OS daemon natively):
-```powershell
-cd desktop\rust-os-agent
-cargo test
-cargo build --release
 ```
 
 ---

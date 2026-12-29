@@ -437,6 +437,96 @@ export const COMPUTER_LIVE_TOOL_SPECS: readonly ComputerLiveToolSpec[] = [
     },
   },
   {
+    name: 'computer_drag',
+    description: 'Press and drag mouse from (x, y) to (x2, y2) in normalized 0..1000 screen coordinates.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        x: { type: 'NUMBER', description: 'Start X coordinate (0..1000 normalized).' },
+        y: { type: 'NUMBER', description: 'Start Y coordinate (0..1000 normalized).' },
+        x2: { type: 'NUMBER', description: 'End X coordinate (0..1000 normalized).' },
+        y2: { type: 'NUMBER', description: 'End Y coordinate (0..1000 normalized).' },
+        normalized: { type: 'BOOLEAN', description: 'Default true (0..1000 space).' },
+        reasonSummary: { type: 'STRING', description: 'Concise step summary.' },
+      },
+      required: ['x', 'y', 'x2', 'y2'],
+    },
+  },
+  {
+    name: 'computer_point',
+    description: 'Highlight or point at an on-screen region/element visually via the floating Skydive overlay without clicking (ideal in guide mode or explaining UI).',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        elementIndex: { type: 'INTEGER', description: 'Optional #N handle to highlight.' },
+        x: { type: 'NUMBER', description: 'Normalized 0..1000 X coordinate.' },
+        y: { type: 'NUMBER', description: 'Normalized 0..1000 Y coordinate.' },
+        normalized: { type: 'BOOLEAN', description: 'Default true (0..1000 space).' },
+        text: { type: 'STRING', description: 'Short instructional callout label.' },
+        reasonSummary: { type: 'STRING', description: 'Concise step summary.' },
+      },
+      required: ['text'],
+    },
+  },
+  {
+    name: 'computer_window_control',
+    description: 'Manage a desktop window (focus, minimize, maximize, restore, or close). Closing requires user approval.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        op: { type: 'STRING', description: 'One of focus, minimize, maximize, restore, close.' },
+        windowFilter: { type: 'STRING', description: 'Window title or app substring.' },
+        reasonSummary: { type: 'STRING', description: 'Concise step summary.' },
+      },
+      required: ['op'],
+    },
+  },
+  {
+    name: 'computer_clipboard',
+    description: 'Read or write Windows clipboard text (secrets are automatically redacted/blocked).',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        op: { type: 'STRING', description: 'read or write.' },
+        text: { type: 'STRING', description: 'Text to write when op=write.' },
+        reasonSummary: { type: 'STRING', description: 'Concise step summary.' },
+      },
+      required: ['op'],
+    },
+  },
+  {
+    name: 'computer_media',
+    description: 'Control Windows media playback (play_pause, next, prev, mute, volume_up, volume_down) or set master volume percentage (0..100).',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        mediaAction: { type: 'STRING', description: 'play_pause, next, prev, mute, volume_up, or volume_down.' },
+        volumeLevel: { type: 'INTEGER', description: 'Optional explicit master volume percentage 0..100.' },
+        reasonSummary: { type: 'STRING', description: 'Concise step summary.' },
+      },
+    },
+  },
+  {
+    name: 'computer_list_apps',
+    description: 'Discover installed Windows Start Menu apps.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        reasonSummary: { type: 'STRING', description: 'Concise step summary.' },
+      },
+    },
+  },
+  {
+    name: 'computer_system_info',
+    description: 'Inspect Windows system stats (RAM, CPU cores, battery, AC power, monitors).',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        reasonSummary: { type: 'STRING', description: 'Concise step summary.' },
+      },
+    },
+  },
+  {
     name: 'computer_wait',
     description: 'Wait briefly for a page or desktop UI transition to finish.',
     parameters: {
@@ -598,6 +688,109 @@ export function mapLiveToolCallToAction(
       raw = {
         action: 'list_windows',
         rawCommand: 'list windows',
+        reasonSummary,
+        expectedOutcome,
+      };
+      break;
+    case 'computer_drag':
+      raw = {
+        action: 'drag',
+        x: args.x,
+        y: args.y,
+        x2: args.x2,
+        y2: args.y2,
+        normalized: args.normalized !== false,
+        rawCommand: `drag (${args.x ?? '?'},${args.y ?? '?'})->(${args.x2 ?? '?'},${args.y2 ?? '?'})`,
+        reasonSummary,
+        expectedOutcome,
+      };
+      break;
+    case 'computer_point':
+      raw = {
+        action: 'point',
+        elementIndex: typeof args.elementIndex === 'number' ? args.elementIndex : undefined,
+        x: typeof args.x === 'number' ? args.x : undefined,
+        y: typeof args.y === 'number' ? args.y : undefined,
+        normalized: typeof args.x === 'number' || typeof args.y === 'number' ? args.normalized !== false : undefined,
+        text: typeof args.text === 'string' && args.text.trim() ? args.text.trim() : reasonSummary,
+        rawCommand: `point "${String(args.text || reasonSummary).slice(0, 40)}"`,
+        reasonSummary,
+        expectedOutcome,
+      };
+      break;
+    case 'computer_window_control': {
+      const opRaw = String(args.op || 'focus').trim().toLowerCase();
+      const opMap: Record<string, string> = {
+        focus: 'focus_window',
+        minimize: 'minimize_window',
+        maximize: 'maximize_window',
+        restore: 'restore_window',
+        close: 'close_window',
+      };
+      const mappedOp = opMap[opRaw];
+      if (!mappedOp) {
+        return { ok: false, error: `Unsupported window control op "${args.op}".` };
+      }
+      raw = {
+        action: mappedOp,
+        windowFilter: typeof args.windowFilter === 'string' ? args.windowFilter : undefined,
+        rawCommand: `${opRaw} window ${args.windowFilter || ''}`.trim(),
+        reasonSummary,
+        expectedOutcome,
+      };
+      break;
+    }
+    case 'computer_clipboard': {
+      const op = String(args.op || 'read').trim().toLowerCase();
+      if (op === 'write') {
+        raw = {
+          action: 'clipboard_write',
+          text: args.text,
+          rawCommand: `clipboard write "${String(args.text || '').slice(0, 24)}"`,
+          reasonSummary,
+          expectedOutcome,
+        };
+      } else {
+        raw = {
+          action: 'clipboard_read',
+          rawCommand: 'clipboard read',
+          reasonSummary,
+          expectedOutcome,
+        };
+      }
+      break;
+    }
+    case 'computer_media':
+      if (typeof args.volumeLevel === 'number') {
+        raw = {
+          action: 'set_volume',
+          volumeLevel: args.volumeLevel,
+          rawCommand: `set volume ${args.volumeLevel}`,
+          reasonSummary,
+          expectedOutcome,
+        };
+      } else {
+        raw = {
+          action: 'media_key',
+          mediaAction: args.mediaAction || 'play_pause',
+          rawCommand: `media ${args.mediaAction || 'play_pause'}`,
+          reasonSummary,
+          expectedOutcome,
+        };
+      }
+      break;
+    case 'computer_list_apps':
+      raw = {
+        action: 'list_apps',
+        rawCommand: 'list apps',
+        reasonSummary,
+        expectedOutcome,
+      };
+      break;
+    case 'computer_system_info':
+      raw = {
+        action: 'system_info',
+        rawCommand: 'system info',
         reasonSummary,
         expectedOutcome,
       };

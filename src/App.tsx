@@ -13,6 +13,7 @@ import { DashboardPage } from './pages/DashboardPage';
 import { DataSourcesPage } from './pages/DataSourcesPage';
 import { DesktopLauncherPage } from './pages/DesktopLauncherPage';
 import { EdithHudPage } from './pages/EdithHudPage';
+import { FloatingOrbPage } from './pages/FloatingOrbPage';
 import { InstanceAccessPage } from './pages/InstanceAccessPage';
 import { LogsPage } from './pages/LogsPage';
 import { Sentinel3DPage } from './pages/Sentinel3DPage';
@@ -22,7 +23,7 @@ import { SpotifyPage } from './pages/SpotifyPage';
 
 export default function App() {
   const location = useLocation();
-  const isLauncher = location.pathname === '/launcher';
+  const isFloatingSurface = location.pathname === '/launcher' || location.pathname === '/orb';
   const theme = useAppStore((s) => s.settings.theme);
   const commandPaletteOpen = useAppStore((s) => s.commandPaletteOpen);
   const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen);
@@ -59,6 +60,7 @@ export default function App() {
         <Route path="/" element={<EdithHudPage />} />
         <Route path="/edith" element={<EdithHudPage />} />
         <Route path="/launcher" element={<DesktopLauncherPage />} />
+        <Route path="/orb" element={<FloatingOrbPage />} />
 
         <Route element={<WorkspaceLayout />}>
           <Route path="/dashboard" element={<DashboardPage />} />
@@ -78,9 +80,9 @@ export default function App() {
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
 
-      {!isLauncher && <ComputerOverlay />}
-      {!isLauncher && commandPaletteOpen && <CommandPalette />}
-      {!isLauncher && <Toaster position="bottom-right" richColors theme={theme === 'light' ? 'light' : 'dark'} />}
+      {!isFloatingSurface && <ComputerOverlay />}
+      {!isFloatingSurface && commandPaletteOpen && <CommandPalette />}
+      {!isFloatingSurface && <Toaster position="bottom-right" richColors theme={theme === 'light' ? 'light' : 'dark'} />}
     </>
   );
 }

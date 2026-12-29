@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
-import { ExternalLink, Mic, MicOff, OctagonX, Send, X } from 'lucide-react';
+import { Check, ExternalLink, Eye, EyeOff, Mic, MicOff, OctagonX, Send, ShieldAlert, X } from 'lucide-react';
 import type { LiveSessionState } from '../lib/computerLive';
 import {
   DoubleEscDetector,
+  EXECUTION_MODE_META,
   EXECUTION_SPEED_META,
   resolveExecutionSpeedProfile,
   type ExecutionMode,
@@ -11,7 +12,14 @@ import {
 } from '../lib/computerUse';
 import { encodeFloat32ToPcm16Base64, PcmAudioQueue, playHudCue } from '../lib/liveVoiceClient';
 
+const MODES: ExecutionMode[] = ['dry_run', 'guide', 'background', 'drive'];
 const SPEEDS: ExecutionSpeed[] = ['slow', 'normal', 'fast'];
+
+interface PendingComputerApproval {
+  id: string;
+  tier?: string;
+  description: string;
+}
 
 export function DesktopLauncherPage() {
   const navigate = useNavigate();
@@ -19,6 +27,8 @@ export function DesktopLauncherPage() {
   const [mode, setMode] = useState<ExecutionMode>('dry_run');
   const [speed, setSpeed] = useState<ExecutionSpeed>('normal');
   const [consentGranted, setConsentGranted] = useState(false);
+  const [pendingApproval, setPendingApproval] = useState<PendingComputerApproval | null>(null);
+  const [approvalBusy, setApprovalBusy] = useState(false);
   const [micActive, setMicActive] = useState(false);
   const [inputTranscript, setInputTranscript] = useState('');
   const [outputTranscript, setOutputTranscript] = useState('');
@@ -51,17 +61,28 @@ export function DesktopLauncherPage() {
     liveStateRef.current = liveState;
   }, [liveState]);
 
-  const refreshPolicy = useCallback(async () => {
+  const refreshPolicyAndApprovals = useCallback(async () => {
     try {
-      const res = await fetch('/api/computer/status');
-      if (!res.ok) return;
-      const data = (await res.json()) as {
-        policy?: { mode?: ExecutionMode; executionSpeed?: ExecutionSpeed; hostedCaptureConsent?: boolean };
-      };
-      if (data.policy?.mode) setMode(data.policy.mode);
-      if (data.policy?.executionSpeed) setSpeed(data.policy.executionSpeed);
-      if (typeof data.policy?.hostedCaptureConsent === 'boolean') {
-        setConsentGranted(data.policy.hostedCaptureConsent);
+      const [statusRes, aprRes] = await Promise.all([
+        fetch('/api/computer/status'),
+        fetch('/api/edith/approvals'),
+      ]);
+      if (statusRes.ok) {
+        const data = (await statusRes.json()) as {
+          policy?: { mode?: ExecutionMode; executionSpeed?: ExecutionSpeed; hostedCaptureConsent?: boolean };
+        };
+        if (data.policy?.mode) setMode(data.policy.mode);
+        if (data.policy?.executionSpeed) setSpeed(data.policy.executionSpeed);
+        if (typeof data.policy?.hostedCaptureConsent === 'boolean') {
+          setConsentGranted(data.policy.hostedCaptureConsent);
+        }
+      }
+      if (aprRes.ok) {
+        const aprData = (await aprRes.json()) as {
+          approvals?: Array<{ id: string; action_type?: string; tier?: string; description: string }>;
+        };
+        const compApr = (aprData.approvals || []).find((a) => a.action_type === 'computer_action') || aprData.approvals?.[0] || null;
+        setPendingApproval(compApr ? { id: compApr.id, tier: compApr.tier, description: compApr.description } : null);
       }
     } catch {
       // ignore transient offline poll
@@ -69,10 +90,10 @@ export function DesktopLauncherPage() {
   }, []);
 
   useEffect(() => {
-    void refreshPolicy();
-    const id = window.setInterval(() => void refreshPolicy(), 3000);
+    void refreshPolicyAndApprovals();
+    const id = window.setInterval(() => void refreshPolicyAndApprovals(), 2000);
     return () => window.clearInterval(id);
-  }, [refreshPolicy]);
+  }, [refreshPolicyAndApprovals]);
 
   const stopSession = useCallback(() => {
     if (videoTimerRef.current) {
@@ -255,7 +276,11 @@ export function DesktopLauncherPage() {
           setStatusLine(msg.summary || `${msg.name} ${msg.status || 'done'}`);
         }
       } else if (msg.type === 'approval') {
-        setStatusLine(`Approval needed: ${msg.description || 'Check Approval Bell'}`);
+        setStatusLine(`Approval needed: ${msg.description || 'Confirm below'}`);
+        void refreshPolicyAndApprovals();
+      } else if (msg.type === 'approval_resolved') {
+        setPendingApproval(null);
+        void refreshPolicyAndApprovals();
       } else if (msg.type === 'emergency_stop') {
         setStatusLine(msg.reason || 'Stopped');
         stopSession();
@@ -281,7 +306,7 @@ export function DesktopLauncherPage() {
     ws.onclose = () => {
       if (wsRef.current === ws) stopSession();
     };
-  }, [stopSession]);
+  }, [refreshPolicyAndApprovals, stopSession]);
 
   const handleEmergencyStop = useCallback(
     async (reason = 'Quick Bar Stop') => {
@@ -334,6 +359,57 @@ export function DesktopLauncherPage() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleEmergencyStop]);
+
+  const handleCycleMode = async () => {
+    const next = MODES[(MODES.indexOf(mode) + 1) % MODES.length];
+    setMode(next);
+    setStatusLine(`Mode switched to ${EXECUTION_MODE_META[next].label}`);
+    try {
+      await fetch('/api/computer/policy', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: next }),
+      });
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleToggleConsent = async () => {
+    const next = !consentGranted;
+    setConsentGranted(next);
+    setStatusLine(next ? 'Hosted screen vision enabled' : 'Hosted screen vision paused');
+    try {
+      await fetch('/api/computer/consent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ granted: next }),
+      });
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleResolveApproval = async (decision: 'approve' | 'deny') => {
+    if (!pendingApproval || approvalBusy) return;
+    setApprovalBusy(true);
+    try {
+      const res = await fetch(`/api/edith/approvals/${pendingApproval.id}/${decision}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      if (res.ok) {
+        setStatusLine(decision === 'approve' ? 'Action approved & executed' : 'Action denied — paused');
+        setPendingApproval(null);
+        void refreshPolicyAndApprovals();
+      }
+    } catch {
+      setStatusLine('Approval request failed');
+    } finally {
+      setApprovalBusy(false);
+    }
+  };
 
   const handleCycleSpeed = async () => {
     const next = SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length];
@@ -397,19 +473,21 @@ export function DesktopLauncherPage() {
 
   const isRunning = liveState !== 'disconnected' && liveState !== 'error' && liveState !== 'blocked';
 
+  const modeMeta = EXECUTION_MODE_META[mode];
+
   return (
     <div className="min-h-screen w-full p-2 flex items-center justify-center bg-transparent">
       <div
-        className="w-full max-w-[564px] rounded-2xl border px-3.5 py-2.5 shadow-2xl space-y-2"
+        className="w-full max-w-[584px] rounded-2xl border px-3.5 py-2.5 shadow-2xl space-y-2"
         style={{
           background: 'rgba(10, 14, 23, 0.96)',
-          borderColor: isRunning ? '#38bdf8' : 'rgba(56, 189, 248, 0.35)',
+          borderColor: pendingApproval ? 'rgba(245, 158, 11, 0.7)' : isRunning ? '#38bdf8' : 'rgba(56, 189, 248, 0.35)',
           color: '#e2e8f0',
         }}
         data-testid="desktop-launcher-bar"
       >
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-1.5 min-w-0">
             <button
               type="button"
               onClick={() => void startOrToggleLive()}
@@ -428,14 +506,41 @@ export function DesktopLauncherPage() {
               {liveState}
             </span>
 
-            <span className="text-[10px] hud-mono uppercase px-1.5 py-0.5 rounded border border-slate-700 text-slate-300 shrink-0">
-              {mode}
-            </span>
+            <button
+              type="button"
+              onClick={() => void handleCycleMode()}
+              className="text-[10px] hud-mono uppercase px-1.5 py-0.5 rounded border cursor-pointer shrink-0"
+              style={{
+                borderColor: `${modeMeta.color}66`,
+                color: modeMeta.color,
+                background: `${modeMeta.color}14`,
+              }}
+              aria-label={`Switch mode (current: ${modeMeta.label})`}
+              title={`Click to switch mode (Dry-Run / Guide / Background / Drive)`}
+            >
+              {modeMeta.badge}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleToggleConsent()}
+              className="flex items-center gap-1 text-[10px] hud-mono uppercase px-1.5 py-0.5 rounded border cursor-pointer shrink-0"
+              style={{
+                borderColor: consentGranted ? 'rgba(52,211,153,0.45)' : 'rgba(148,163,184,0.3)',
+                color: consentGranted ? '#34d399' : '#94a3b8',
+              }}
+              aria-label={consentGranted ? 'Disable screen vision' : 'Enable screen vision'}
+              title="Toggle hosted Live vision frames"
+            >
+              {consentGranted ? <Eye size={10} /> : <EyeOff size={10} />}
+              <span>{consentGranted ? 'Vision' : 'Blind'}</span>
+            </button>
 
             <button
               type="button"
               onClick={() => void handleCycleSpeed()}
               className="text-[10px] hud-mono uppercase px-1.5 py-0.5 rounded border border-slate-700 text-amber-300 hover:border-amber-400 cursor-pointer shrink-0"
+              aria-label={`Switch execution speed (current: ${EXECUTION_SPEED_META[speed].label})`}
               title="Click to cycle execution speed"
             >
               {EXECUTION_SPEED_META[speed].label}
@@ -501,13 +606,46 @@ export function DesktopLauncherPage() {
           </button>
         </form>
 
-        <div className="text-[11px] hud-mono truncate text-slate-300">
-          {outputTranscript
-            ? `E.D.I.T.H.: ${outputTranscript}`
-            : inputTranscript
-              ? `You: ${inputTranscript}`
-              : statusLine}
-        </div>
+        {pendingApproval ? (
+          <div
+            className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl border text-[11px]"
+            style={{ background: 'rgba(245, 158, 11, 0.12)', borderColor: 'rgba(245, 158, 11, 0.45)' }}
+          >
+            <div className="flex items-center gap-1.5 min-w-0 text-amber-200">
+              <ShieldAlert size={13} className="shrink-0 text-amber-400" />
+              <span className="truncate">{pendingApproval.description}</span>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                disabled={approvalBusy}
+                onClick={() => void handleResolveApproval('approve')}
+                className="flex items-center gap-1 px-2 py-0.5 rounded-lg font-semibold cursor-pointer disabled:opacity-40"
+                style={{ background: '#34d399', color: '#050810' }}
+              >
+                <Check size={11} />
+                <span>Approve</span>
+              </button>
+              <button
+                type="button"
+                disabled={approvalBusy}
+                onClick={() => void handleResolveApproval('deny')}
+                className="px-2 py-0.5 rounded-lg font-semibold border cursor-pointer disabled:opacity-40 text-red-300"
+                style={{ borderColor: 'rgba(248,113,113,0.45)', background: 'rgba(248,113,113,0.12)' }}
+              >
+                Deny
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="text-[11px] hud-mono truncate text-slate-300">
+            {outputTranscript
+              ? `E.D.I.T.H.: ${outputTranscript}`
+              : inputTranscript
+                ? `You: ${inputTranscript}`
+                : statusLine}
+          </div>
+        )}
       </div>
     </div>
   );
