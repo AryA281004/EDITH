@@ -297,6 +297,50 @@ export function ComputerUsePage() {
       setSharingScreen(false);
       return;
     }
+
+    // Inside the Electron desktop app, capture natively via Python GDI / desktopCapturer
+    // instead of relying on browser getDisplayMedia.
+    if (window.edithDesktop?.captureDesktopFrame) {
+      try {
+        const captureAndPush = async () => {
+          const snap = await window.edithDesktop?.captureDesktopFrame();
+          if (!snap?.ok || !snap.dataUrl) {
+            throw new Error('Desktop screen capture returned an empty frame.');
+          }
+          const res = await fetch('/api/computer/observe', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              adapter: 'screen_observer',
+              imageDataUrl: snap.dataUrl,
+              activeAppName: 'Desktop App',
+              windowTitle: 'Live Desktop Capture (Electron)',
+              width: snap.width || 1280,
+              height: snap.height || 720,
+            }),
+          });
+          const data = (await res.json().catch(() => ({}))) as {
+            observation?: ScreenObservation;
+            error?: string;
+          };
+          if (!res.ok) {
+            throw new Error(data.error || `Observe failed (HTTP ${res.status})`);
+          }
+          if (data.observation) setObservation(data.observation);
+        };
+        await captureAndPush();
+        setSharingScreen(true);
+        shareTimerRef.current = window.setInterval(() => {
+          void captureAndPush().catch(() => {});
+        }, 1400);
+        toast.success('Native desktop screen capture active');
+        return;
+      } catch (err) {
+        toast.error(`Desktop capture failed: ${(err as Error).message}`);
+        return;
+      }
+    }
+
     try {
       const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
       shareStreamRef.current = stream;
@@ -337,8 +381,13 @@ export function ComputerUsePage() {
       await pushFrame();
       shareTimerRef.current = window.setInterval(pushFrame, 1600);
       toast.success('Live screen share active (view-only observer)');
-    } catch {
-      toast.error('Screen share cancelled or unavailable in this browser.');
+    } catch (err) {
+      const msg = (err as Error)?.message || '';
+      toast.error(
+        isElectronDesktop
+          ? `Desktop screen share failed${msg ? `: ${msg}` : '.'}`
+          : 'Screen share cancelled or unavailable in this browser.',
+      );
     }
   };
 
@@ -533,7 +582,6 @@ export function ComputerUsePage() {
   const screenRecordingReady =
     status?.windowsCompanion.status === 'attached' ||
     Boolean(observation?.screenshotDataUrl) ||
-    Boolean(status?.observer.chromiumAvailable) ||
     sharingScreen;
 
   return (

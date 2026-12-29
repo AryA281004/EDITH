@@ -8,6 +8,7 @@ const {
   globalShortcut,
   ipcMain,
   screen,
+  session,
   shell,
 } = require('electron');
 const path = require('path');
@@ -41,6 +42,7 @@ let overlayHideTimer = null;
 let shuttingDown = false;
 let captureInFlight = false;
 let lastFrameHash = '';
+let lastScreenshotDataUrl = '';
 let currentMode = 'dry_run';
 let currentSpeed = 'normal';
 let captureScope = 'whole_screen';
@@ -298,7 +300,8 @@ function callNativeWorker(op, payload = {}) {
   });
 }
 
-async function captureDesktopObservation() {
+async function captureDesktopObservation(options = {}) {
+  const forceScreenshot = Boolean(options && options.forceScreenshot);
   const displays = screen.getAllDisplays();
   const primary = screen.getPrimaryDisplay();
   const monitors = displays.map((d, idx) => ({
@@ -314,6 +317,7 @@ async function captureDesktopObservation() {
     const raw = await callNativeWorker('observe', {
       mode: currentMode,
       includeScreenshot: true,
+      forceScreenshot,
       excludedApps,
       captureScope,
       targetAppName,
@@ -353,9 +357,11 @@ async function captureDesktopObservation() {
     changed = Boolean(uiaInfo.frameChanged);
     if (uiaInfo.screenshotDataUrl) {
       screenshotDataUrl = uiaInfo.screenshotDataUrl;
+      lastScreenshotDataUrl = screenshotDataUrl;
       if (frameHash) lastFrameHash = frameHash;
-    } else if (!lastFrameHash) {
-      // Fallback initial frame via Electron desktopCapturer if Python returned metadata only
+    } else if (forceScreenshot || !lastScreenshotDataUrl) {
+      // Fall back to Electron desktopCapturer when Python returned metadata only
+      // (e.g. unchanged static screen or Pillow missing).
       const sources = await desktopCapturer.getSources({
         types: ['screen'],
         thumbnailSize: { width: 1280, height: 720 },
@@ -364,10 +370,13 @@ async function captureDesktopObservation() {
       if (screenSrc && screenSrc.thumbnail && !screenSrc.thumbnail.isEmpty()) {
         const jpeg = screenSrc.thumbnail.toJPEG(78);
         const hash = crypto.createHash('sha1').update(jpeg).digest('hex');
+        changed = hash !== lastFrameHash;
         lastFrameHash = hash;
         frameHash = hash;
-        changed = true;
         screenshotDataUrl = `data:image/jpeg;base64,${jpeg.toString('base64')}`;
+        lastScreenshotDataUrl = screenshotDataUrl;
+      } else if (forceScreenshot && lastScreenshotDataUrl) {
+        screenshotDataUrl = lastScreenshotDataUrl;
       }
     }
   } else {
@@ -380,11 +389,14 @@ async function captureDesktopObservation() {
       const jpeg = screenSrc.thumbnail.toJPEG(78);
       const hash = crypto.createHash('sha1').update(jpeg).digest('hex');
       changed = hash !== lastFrameHash;
-      if (changed || !lastFrameHash) {
+      if (changed || forceScreenshot || !lastScreenshotDataUrl) {
         lastFrameHash = hash;
         frameHash = hash;
         screenshotDataUrl = `data:image/jpeg;base64,${jpeg.toString('base64')}`;
+        lastScreenshotDataUrl = screenshotDataUrl;
       }
+    } else if (forceScreenshot && lastScreenshotDataUrl) {
+      screenshotDataUrl = lastScreenshotDataUrl;
     }
   }
 
@@ -913,6 +925,25 @@ app.on('second-instance', () => {
 
 app.whenReady().then(async () => {
   await ensureLocalServerStarted();
+  session.defaultSession.setDisplayMediaRequestHandler(
+    async (_request, callback) => {
+      try {
+        const sources = await desktopCapturer.getSources({
+          types: ['screen', 'window'],
+          thumbnailSize: { width: 1280, height: 720 },
+        });
+        const primaryScreen = sources.find((s) => s.id.startsWith('screen:')) || sources[0];
+        if (primaryScreen) {
+          callback({ video: primaryScreen });
+        } else {
+          callback({});
+        }
+      } catch {
+        callback({});
+      }
+    },
+    { useSystemPicker: true },
+  );
   startWindowsNativeWorker();
   createOverlayWindow();
   createLauncherWindow();
@@ -952,7 +983,7 @@ app.whenReady().then(async () => {
 
   ipcMain.handle('edith:capture-desktop', async () => {
     try {
-      const obs = await captureDesktopObservation();
+      const obs = await captureDesktopObservation({ forceScreenshot: true });
       return {
         ok: true,
         dataUrl: obs.observation?.screenshotDataUrl || null,

@@ -809,10 +809,12 @@ class WindowsOsEngine:
                         excluded_rects.append(w["box"])
 
         include_ss = payload.get("includeScreenshot", True)
+        force_ss = bool(payload.get("forceScreenshot", False))
         screenshot_data_url, frame_changed, frame_hash = self._capture_screen_internal(
             (cap_x, cap_y, cap_w, cap_h),
             excluded_rects,
             bool(include_ss),
+            force_encode=force_ss,
         )
 
         out: dict[str, Any] = {
@@ -838,6 +840,7 @@ class WindowsOsEngine:
         bounds: tuple[int, int, int, int],
         excluded_rects: list[dict[str, int]],
         encode_jpeg: bool,
+        force_encode: bool = False,
     ) -> tuple[Optional[str], bool, Optional[str]]:
         src_x, src_y, src_w, src_h = bounds
 
@@ -893,7 +896,7 @@ class WindowsOsEngine:
             changed = self._last_frame_hash != frame_hash
             self._last_frame_hash = frame_hash
 
-        if not encode_jpeg or not changed or Image is None:
+        if not encode_jpeg or (not changed and not force_encode) or Image is None:
             return (None, changed, frame_hash)
 
         try:
