@@ -296,6 +296,7 @@ export function parseSpotifyVoiceIntent(rawText: string): SpotifyVoiceIntent | n
     .toLowerCase()
     .replace(/^(?:hey|ok|okay|please)\s+/i, '')
     .replace(/^(?:edith|e\.d\.i\.t\.h\.?)[,\s]+/i, '')
+    .replace(/^spotify[,\s]+/i, '')
     .replace(/\bplease\b/gi, '')
     .replace(/[?!.]+$/g, '')
     .replace(/\s+/g, ' ')
@@ -304,26 +305,26 @@ export function parseSpotifyVoiceIntent(rawText: string): SpotifyVoiceIntent | n
   if (!cleaned) return null;
 
   if (
-    /^(?:what(?:'s| is)(?: (?:this|the))?(?: (?:song|track|music))? playing|what(?:'s| is)(?: this| the) (?:song|track|music)|what am i listening to|current (?:song|track)|now playing)$/.test(
+    /^(?:what(?:'s| is)(?: (?:this|the))?(?: (?:song|track|music))? playing(?: on spotify)?|what(?:'s| is)(?: this| the) (?:song|track|music)|what am i listening to|current (?:song|track)|now playing(?: on spotify)?)$/.test(
       cleaned,
     )
   ) {
     return { action: 'now_playing' };
   }
 
-  if (/^(?:pause|stop)(?: the)?(?: music| song| track| spotify| playback)?$/.test(cleaned)) {
+  if (/^(?:pause|stop)(?: the| this)?(?: music| song| track| spotify| playback)?$/.test(cleaned)) {
     return { action: 'pause' };
   }
 
-  if (/^(?:resume|unpause|continue)(?: the)?(?: music| song| track| spotify| playback)?$/.test(cleaned)) {
+  if (/^(?:resume|unpause|continue)(?: the| this)?(?: music| song| track| spotify| playback)?$/.test(cleaned)) {
     return { action: 'resume' };
   }
 
-  if (/^(?:next|skip)(?: the)?(?: song| track| music)?$/.test(cleaned) || /^change(?: the)? song$/.test(cleaned)) {
+  if (/^(?:next|skip)(?: the| this)?(?: song| track| music)?$/.test(cleaned) || /^change(?: the| this)? song$/.test(cleaned)) {
     return { action: 'next' };
   }
 
-  if (/^(?:previous|prev|back|last)(?: song| track)?$/.test(cleaned) || /^go back(?: a)? (?:song|track)$/.test(cleaned)) {
+  if (/^(?:previous|prev|back|last)(?: the| this)?(?: song| track)?$/.test(cleaned) || /^go back(?: a)? (?:song|track)$/.test(cleaned)) {
     return { action: 'previous' };
   }
 
@@ -343,7 +344,10 @@ export function parseSpotifyVoiceIntent(rawText: string): SpotifyVoiceIntent | n
     return { action: 'volume_delta', delta: -15 };
   }
 
-  const shuffleMatch = /^(?:turn )?shuffle (on|off)$/.exec(cleaned) || /^(enable|disable) shuffle$/.exec(cleaned);
+  const shuffleMatch =
+    /^(?:turn )?shuffle (on|off)$/.exec(cleaned) ||
+    /^(?:turn )?(on|off) shuffle$/.exec(cleaned) ||
+    /^(enable|disable) shuffle$/.exec(cleaned);
   if (shuffleMatch) {
     const val = shuffleMatch[1];
     return { action: 'shuffle', state: val === 'on' || val === 'enable' };
@@ -357,13 +361,15 @@ export function parseSpotifyVoiceIntent(rawText: string): SpotifyVoiceIntent | n
     return { action: 'repeat', state: 'off' };
   }
 
-  if (/^(?:like|save|heart|favorite)(?: this)?(?: song| track)$/.test(cleaned)) {
+  if (/^(?:like|save|heart|favorite)(?: this| the)?(?: song| track)$/.test(cleaned)) {
     return { action: 'like_current' };
   }
 
-  const queueMatch = /^(?:add |queue )(.+?)(?: to(?: the| my)? queue)?$/.exec(cleaned);
-  if (queueMatch && /^queue\s+/.test(cleaned)) {
-    const query = queueMatch[1].replace(/\s+on spotify$/, '').trim();
+  const queueDirect = /^queue (.+?)(?: to(?: the| my)? queue)?$/.exec(cleaned);
+  const queueAdd = /^add (.+?) to(?: the| my)?(?: spotify)? queue$/.exec(cleaned);
+  const rawQueueTarget = queueDirect?.[1] || queueAdd?.[1];
+  if (rawQueueTarget) {
+    const query = rawQueueTarget.replace(/\s+(?:on|in|from)\s+spotify$/i, '').trim();
     if (query.length >= 2) return { action: 'queue_query', query };
   }
 
@@ -416,4 +422,39 @@ export function formatSpotifyApiError(status: number, bodyText: string): string 
     return 'Spotify API rate limit reached. Wait a few seconds and try again.';
   }
   return apiMessage || `Spotify API returned HTTP ${status}.`;
+}
+
+/**
+ * Normalizes natural-language Spotify queries (e.g. "Tu Hai Maya from Ithaa")
+ * into ranked search candidates: connector-stripped full query first, then
+ * title-only fallback before "from"/"by".
+ */
+export function buildSpotifySearchCandidates(rawQuery: string): string[] {
+  const base = String(rawQuery || '')
+    .replace(/\s+(?:on|from|in)\s+spotify$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!base) return [];
+
+  const candidates: string[] = [];
+  const pushUnique = (val: string) => {
+    const clean = val.replace(/\s+/g, ' ').trim();
+    if (!clean) return;
+    if (!candidates.some((c) => c.toLowerCase() === clean.toLowerCase())) {
+      candidates.push(clean);
+    }
+  };
+
+  // Strip natural connectors like "Tu Hai Maya from Ithaa" -> "Tu Hai Maya Ithaa"
+  const splitMatch = /^(.+?)\s+(?:from|by)\s+(.+)$/i.exec(base);
+  if (splitMatch) {
+    const title = splitMatch[1].trim();
+    const source = splitMatch[2].trim();
+    pushUnique(`${title} ${source}`);
+    pushUnique(title);
+  } else {
+    pushUnique(base);
+  }
+
+  return candidates;
 }

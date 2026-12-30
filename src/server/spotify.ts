@@ -8,6 +8,7 @@
  * All secrets remain strictly server-side; zero raw tokens or secrets are returned to clients.
  */
 import {
+  buildSpotifySearchCandidates,
   clampSeekMs,
   clampVolume,
   formatSpotifyApiError,
@@ -659,30 +660,52 @@ export async function playBySearchQuery(
     return { ok: true, playing: direct.uri, uri: direct.uri };
   }
 
-  const hits = await searchSpotify(ctx, query, [preferredType, 'track', 'playlist', 'artist', 'album'], 5);
-  const trackHit = preferredType === 'track' ? hits.tracks[0] : undefined;
-  const playlistHit = preferredType === 'playlist' ? hits.playlists[0] : undefined;
-  const artistHit = preferredType === 'artist' ? hits.artists[0] : undefined;
-  const albumHit = preferredType === 'album' ? hits.albums[0] : undefined;
+  const searchTypes = Array.from(
+    new Set<'track' | 'artist' | 'album' | 'playlist'>([
+      preferredType,
+      'track',
+      'playlist',
+      'artist',
+      'album',
+    ]),
+  );
+  const candidates = buildSpotifySearchCandidates(query);
+  let picked:
+    | SpotifyTrackSummary
+    | SpotifyPlaylistSummary
+    | SpotifyArtistSummary
+    | SpotifyAlbumSummary
+    | undefined;
 
-  const picked =
-    trackHit ||
-    playlistHit ||
-    artistHit ||
-    albumHit ||
-    hits.tracks[0] ||
-    hits.playlists[0] ||
-    hits.albums[0] ||
-    hits.artists[0];
+  for (const candidate of candidates.length > 0 ? candidates : [query]) {
+    const hits = await searchSpotify(ctx, candidate, searchTypes, 5);
+    const trackHit = preferredType === 'track' ? hits.tracks[0] : undefined;
+    const playlistHit = preferredType === 'playlist' ? hits.playlists[0] : undefined;
+    const artistHit = preferredType === 'artist' ? hits.artists[0] : undefined;
+    const albumHit = preferredType === 'album' ? hits.albums[0] : undefined;
+
+    picked =
+      trackHit ||
+      playlistHit ||
+      artistHit ||
+      albumHit ||
+      hits.tracks[0] ||
+      hits.playlists[0] ||
+      hits.albums[0] ||
+      hits.artists[0];
+    if (picked) break;
+  }
 
   if (!picked) {
     throw new SpotifyApiError(404, `No Spotify match found for "${query}".`);
   }
 
-  const isTrack = 'artists' in picked && 'durationMs' in picked;
-  await playSpotify(ctx, isTrack ? { uris: [picked.uri], deviceId } : { contextUri: picked.uri, deviceId });
-  const label = isTrack ? `${picked.name} by ${picked.artists.join(', ')}` : picked.name;
-  return { ok: true, playing: label, uri: picked.uri };
+  if ('artists' in picked && 'durationMs' in picked) {
+    await playSpotify(ctx, { uris: [picked.uri], deviceId });
+    return { ok: true, playing: `${picked.name} by ${picked.artists.join(', ')}`, uri: picked.uri };
+  }
+  await playSpotify(ctx, { contextUri: picked.uri, deviceId });
+  return { ok: true, playing: picked.name, uri: picked.uri };
 }
 
 export async function getQueueSpotify(ctx?: SpotifyAuthContext): Promise<{

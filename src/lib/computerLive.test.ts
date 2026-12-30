@@ -244,6 +244,13 @@ test('mapLiveToolCallToAction maps Skydive/Freefall desktop tools through strict
   const openWhatsApp = mapLiveToolCallToAction('computer_open_app', { appName: 'WhatsApp' });
   assert.equal(openWhatsApp.ok, true);
 
+  const openWhatsAppAlias = mapLiveToolCallToAction('computer_open_app', { app: 'WhatsApp' });
+  assert.equal(openWhatsAppAlias.ok, true);
+  if (openWhatsAppAlias.ok) {
+    assert.equal(openWhatsAppAlias.value.action, 'open_app');
+    assert.equal(openWhatsAppAlias.value.appName, 'WhatsApp');
+  }
+
   const findRes = mapLiveToolCallToAction('computer_search_files', { query: 'resume' });
   assert.equal(findRes.ok, true);
   if (findRes.ok) {

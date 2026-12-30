@@ -46,6 +46,7 @@ export type ClientErrorCode =
   | 'read_only_field'
   | 'element_disabled'
   | 'background_focus'
+  | 'acting_lock_busy'
   | 'secure_field'
   | 'type_not_delivered'
   | 'type_too_long';
@@ -58,6 +59,7 @@ export const CLIENT_ERROR_CODES: ReadonlySet<ClientErrorCode> = new Set<ClientEr
   'read_only_field',
   'element_disabled',
   'background_focus',
+  'acting_lock_busy',
   'secure_field',
   'type_not_delivered',
   'type_too_long',
@@ -1870,7 +1872,10 @@ export function buildRecoveryHint(opts: {
     return 'That control is disabled. Check prerequisite fields or selection first.';
   }
   if (code === 'background_focus') {
-    return 'Background focus failed or another acting lock is held. Focus the window or try Drive mode.';
+    return 'Background focus failed. Focus the target window or try Drive mode.';
+  }
+  if (code === 'acting_lock_busy') {
+    return 'The OS input lock was briefly busy (another action or lingering EDITH worker). Wait a moment and retry, or close any extra EDITH/Python agent process.';
   }
   if (code === 'secure_field') {
     return 'Password/credential fields are strictly blocked. Ask the operator to enter it directly.';

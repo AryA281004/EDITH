@@ -51,6 +51,11 @@ def format_recovery_hint(
         return "That control is disabled. Check prerequisites (form fields/selection) first."
     if code == "background_focus":
         return "Background focus failed. Try Drive mode or focus the target window directly."
+    if code == "acting_lock_busy":
+        return (
+            "The OS input lock was briefly busy (another action or lingering EDITH worker). "
+            "Wait a moment and retry, or close any extra EDITH/Python agent process."
+        )
     if code == "secure_field":
         return "Password/credential fields are strictly blocked. Ask the operator to enter it."
     if code == "type_too_long":

@@ -3,11 +3,14 @@
  * Anchored on globalThis with bounded TTL maps per oauth-integration guidelines.
  */
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 
 const STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const MAX_PENDING_STATES = 1000;
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const MAX_SESSIONS = 5000;
+const SESSIONS_FILE = path.resolve(process.cwd(), '.edith-data', 'spotify-sessions.json');
 
 export interface PendingOAuthState {
   nonceHash: string;
@@ -32,6 +35,41 @@ const globalStore = globalThis as typeof globalThis & {
 
 const pendingStates = (globalStore.__edithOAuthPendingStates ??= new Map());
 const spotifySessions = (globalStore.__edithSpotifySessions ??= new Map());
+
+function loadPersistedSpotifySessions(): void {
+  try {
+    if (!fs.existsSync(SESSIONS_FILE)) return;
+    const raw = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8')) as Record<string, SpotifySessionRecord>;
+    if (!raw || typeof raw !== 'object') return;
+    const now = Date.now();
+    for (const [id, rec] of Object.entries(raw)) {
+      if (rec && typeof rec.accessToken === 'string' && typeof rec.sessionExpiresAt === 'number' && rec.sessionExpiresAt > now) {
+        spotifySessions.set(id, rec);
+      }
+    }
+  } catch {
+    // Ignore corrupt or missing session cache
+  }
+}
+
+function persistSpotifySessions(): void {
+  try {
+    fs.mkdirSync(path.dirname(SESSIONS_FILE), { recursive: true });
+    const serialized: Record<string, SpotifySessionRecord> = {};
+    for (const [id, rec] of spotifySessions.entries()) {
+      serialized[id] = rec;
+    }
+    const tmp = `${SESSIONS_FILE}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(serialized), { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmp, SESSIONS_FILE);
+  } catch {
+    // Non-fatal if filesystem is read-only
+  }
+}
+
+if (spotifySessions.size === 0) {
+  loadPersistedSpotifySessions();
+}
 
 export const SPOTIFY_STATE_COOKIE = 'spotify_oauth_nonce';
 export const SPOTIFY_SESSION_COOKIE = 'spotify_oauth_session';
@@ -152,6 +190,7 @@ export function saveSpotifySession(
     ...record,
     sessionExpiresAt: now + SESSION_TTL_MS,
   });
+  persistSpotifySessions();
 }
 
 export function getSpotifySession(sessionId: string | undefined): SpotifySessionRecord | null {
@@ -160,13 +199,17 @@ export function getSpotifySession(sessionId: string | undefined): SpotifySession
   if (!entry) return null;
   if (entry.sessionExpiresAt <= Date.now()) {
     spotifySessions.delete(sessionId);
+    persistSpotifySessions();
     return null;
   }
   return entry;
 }
 
 export function deleteSpotifySession(sessionId: string | undefined): void {
-  if (sessionId) spotifySessions.delete(sessionId);
+  if (sessionId) {
+    spotifySessions.delete(sessionId);
+    persistSpotifySessions();
+  }
 }
 
 export function renderOAuthCallbackHtml(success: boolean, errorMessage?: string): string {

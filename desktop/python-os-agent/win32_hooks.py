@@ -20,6 +20,57 @@ _LAST_ESC_MS = 0
 _LAST_INT_MS = 0
 _SELF_MOVE_UNTIL_MS = 0
 _SELF_MOVE_POS: tuple[int, int] = (0, 0)
+_HELD_LOCK = threading.Lock()
+_HELD_VKS: set[int] = set()
+_HELD_BUTTONS: set[str] = set()
+_TRACKED_MODIFIER_VKS: frozenset[int] = frozenset(
+    {0x10, 0x11, 0x12, 0x5B, 0x5C, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5}
+)
+
+
+def note_injected_key(vk: int, up: bool) -> None:
+    key = int(vk) & 0xFFFF
+    if key not in _TRACKED_MODIFIER_VKS:
+        return
+    with _HELD_LOCK:
+        if up:
+            _HELD_VKS.discard(key)
+        else:
+            _HELD_VKS.add(key)
+
+
+def note_injected_mouse_button(button: str, up: bool) -> None:
+    btn = button.strip().lower()
+    if btn not in ("left", "right", "middle"):
+        return
+    with _HELD_LOCK:
+        if up:
+            _HELD_BUTTONS.discard(btn)
+        else:
+            _HELD_BUTTONS.add(btn)
+
+
+def take_tracked_held_inputs() -> tuple[list[int], list[str]]:
+    """Atomically drain only the modifier VKs and mouse buttons E.D.I.T.H. actually pressed down."""
+    with _HELD_LOCK:
+        vks = sorted(_HELD_VKS)
+        buttons = sorted(_HELD_BUTTONS)
+        _HELD_VKS.clear()
+        _HELD_BUTTONS.clear()
+    return vks, buttons
+
+
+def release_held_inputs(
+    send_key_up: Callable[[int], None],
+    send_button_up: Callable[[str], None],
+) -> tuple[list[int], list[str]]:
+    """Release ONLY the modifier VKs and mouse buttons E.D.I.T.H. actually pressed down."""
+    vks, buttons = take_tracked_held_inputs()
+    for vk in vks:
+        send_key_up(vk)
+    for btn in buttons:
+        send_button_up(btn)
+    return vks, buttons
 
 
 def _now_ms() -> int:
@@ -209,7 +260,10 @@ if sys.platform == "win32":
                 dwExtraInfo=EDITH_EVENT_TAG,
             ),
         )
-        return _send_inputs([inp])
+        ok = _send_inputs([inp])
+        if ok or up:
+            note_injected_key(vk, up)
+        return ok
 
     def send_unicode_code_unit(code_unit: int) -> bool:
         down = INPUT(
@@ -246,14 +300,35 @@ if sys.platform == "win32":
                 dwExtraInfo=EDITH_EVENT_TAG,
             ),
         )
-        return _send_inputs([inp])
+        ok = _send_inputs([inp])
+        if ok or (flags & (MOUSEEVENTF_LEFTUP | MOUSEEVENTF_RIGHTUP | MOUSEEVENTF_MIDDLEUP)):
+            if flags & MOUSEEVENTF_LEFTDOWN:
+                note_injected_mouse_button("left", False)
+            if flags & MOUSEEVENTF_LEFTUP:
+                note_injected_mouse_button("left", True)
+            if flags & MOUSEEVENTF_RIGHTDOWN:
+                note_injected_mouse_button("right", False)
+            if flags & MOUSEEVENTF_RIGHTUP:
+                note_injected_mouse_button("right", True)
+            if flags & MOUSEEVENTF_MIDDLEDOWN:
+                note_injected_mouse_button("middle", False)
+            if flags & MOUSEEVENTF_MIDDLEUP:
+                note_injected_mouse_button("middle", True)
+        return ok
 
     def emergency_release_modifiers() -> None:
-        for vk in (0x11, 0xA3, 0x12, 0xA5, 0x10, 0xA1, 0x5B, 0x5C):
-            send_key_vk(vk, True)
-        send_mouse_flags(MOUSEEVENTF_LEFTUP, 0)
-        send_mouse_flags(MOUSEEVENTF_RIGHTUP, 0)
-        send_mouse_flags(MOUSEEVENTF_MIDDLEUP, 0)
+        # Release ONLY modifiers and mouse buttons E.D.I.T.H. actually injected DOWN.
+        # Sending unconditional MOUSEEVENTF_RIGHTUP emits phantom WM_RBUTTONUP context menus
+        # right under the user's physical left click!
+        def _send_btn_up(btn: str) -> None:
+            if btn == "left":
+                send_mouse_flags(MOUSEEVENTF_LEFTUP, 0)
+            elif btn == "right":
+                send_mouse_flags(MOUSEEVENTF_RIGHTUP, 0)
+            elif btn == "middle":
+                send_mouse_flags(MOUSEEVENTF_MIDDLEUP, 0)
+
+        release_held_inputs(lambda vk: send_key_vk(vk, True), _send_btn_up)
 
     def spawn_win32_hooks(emit_event: Callable[[str, str], None]) -> threading.Thread:
         def _hook_loop() -> None:

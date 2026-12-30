@@ -18,6 +18,7 @@ const crypto = require('crypto');
 const http = require('http');
 const { spawn } = require('child_process');
 const WebSocket = require('ws');
+const { waitUntilSettled, computeRegionHashesFromBGRA } = require('./settle.cjs');
 
 const DEFAULT_EXCLUDED_APPS = ['1password', 'bitwarden', 'keepass', 'lastpass', 'dashlane', 'enpass', 'roboform'];
 
@@ -43,6 +44,8 @@ let shuttingDown = false;
 let captureInFlight = false;
 let lastFrameHash = '';
 let lastScreenshotDataUrl = '';
+let lastObservationMeta = null;
+let settleAbortVersion = 0;
 let currentMode = 'dry_run';
 let currentSpeed = 'normal';
 let captureScope = 'whole_screen';
@@ -186,8 +189,34 @@ function resolvePythonAgentScript() {
   return candidates.find((p) => fs.existsSync(p)) || null;
 }
 
+function stopNativeWorker() {
+  const proc = nativeWorker;
+  if (!proc) return;
+  nativeWorker = null;
+  const pid = proc.pid;
+  try {
+    if (proc.stdin && !proc.stdin.destroyed && proc.stdin.writable) {
+      proc.stdin.end();
+    }
+  } catch {}
+  try {
+    proc.kill();
+  } catch {}
+  if (process.platform === 'win32' && Number.isInteger(pid) && pid > 0) {
+    try {
+      const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+        detached: true,
+      });
+      killer.on('error', () => {});
+      killer.unref();
+    } catch {}
+  }
+}
+
 function startWindowsNativeWorker() {
-  if (process.platform !== 'win32' || nativeWorker) return;
+  if (process.platform !== 'win32' || nativeWorker || shuttingDown) return;
 
   const pyScript = resolvePythonAgentScript();
   const pyExec = pyScript ? resolvePythonExecutable() : null;
@@ -235,6 +264,7 @@ function startWindowsNativeWorker() {
           continue;
         }
         if (msg.event === 'emergency_stop') {
+          settleAbortVersion += 1;
           const reason = String(msg.reason || 'Global Double-Esc from native OS hook');
           updateOverlay({ annotations: [], statusMessage: `STOPPED — ${reason}` });
           if (wsClient && wsClient.readyState === WebSocket.OPEN) {
@@ -243,6 +273,7 @@ function startWindowsNativeWorker() {
           continue;
         }
         if (msg.event === 'user_interrupt') {
+          settleAbortVersion += 1;
           const reason = String(msg.reason || 'Physical pointer/keyboard input detected');
           updateOverlay({
             annotations: [],
@@ -352,6 +383,12 @@ async function captureDesktopObservation(options = {}) {
 
   const activeName = uiaInfo?.activeApp?.appName || '';
   if (uiaInfo.excluded || isExcludedProcess(activeName)) {
+    lastObservationMeta = {
+      activeApp: { appName: activeName || 'excluded', windowTitle: '[Redacted Excluded App]' },
+      frameHash: '',
+      regionHashes: [],
+      excluded: true,
+    };
     return {
       monitors: resolvedMonitors,
       activeApp: { appName: activeName || 'excluded', windowTitle: '[Redacted Excluded App]' },
@@ -371,6 +408,7 @@ async function captureDesktopObservation(options = {}) {
   let screenshotDataUrl = '';
   let changed = false;
   let frameHash = uiaInfo.frameHash || '';
+  let regionHashes = Array.isArray(uiaInfo.regionHashes) ? uiaInfo.regionHashes : [];
 
   if (uiaInfo.engine === 'python_win32_uia') {
     changed = Boolean(uiaInfo.frameChanged);
@@ -394,6 +432,11 @@ async function captureDesktopObservation(options = {}) {
         frameHash = hash;
         screenshotDataUrl = `data:image/jpeg;base64,${jpeg.toString('base64')}`;
         lastScreenshotDataUrl = screenshotDataUrl;
+        if (regionHashes.length === 0) {
+          const small = screenSrc.thumbnail.resize({ width: 64, height: 36 });
+          const sz = small.getSize();
+          regionHashes = computeRegionHashesFromBGRA(small.toBitmap(), sz.width, sz.height);
+        }
       } else if (forceScreenshot && lastScreenshotDataUrl) {
         screenshotDataUrl = lastScreenshotDataUrl;
       }
@@ -408,6 +451,11 @@ async function captureDesktopObservation(options = {}) {
       const jpeg = screenSrc.thumbnail.toJPEG(78);
       const hash = crypto.createHash('sha1').update(jpeg).digest('hex');
       changed = hash !== lastFrameHash;
+      if (regionHashes.length === 0) {
+        const small = screenSrc.thumbnail.resize({ width: 64, height: 36 });
+        const sz = small.getSize();
+        regionHashes = computeRegionHashesFromBGRA(small.toBitmap(), sz.width, sz.height);
+      }
       if (changed || forceScreenshot || !lastScreenshotDataUrl) {
         lastFrameHash = hash;
         frameHash = hash;
@@ -420,6 +468,12 @@ async function captureDesktopObservation(options = {}) {
   }
 
   const activeApp = uiaInfo.activeApp || { appName: process.platform === 'win32' ? 'Desktop' : os.platform(), windowTitle: 'Desktop Session' };
+  lastObservationMeta = {
+    activeApp,
+    frameHash,
+    regionHashes,
+    excluded: false,
+  };
 
   return {
     monitors: resolvedMonitors,
@@ -437,6 +491,71 @@ async function captureDesktopObservation(options = {}) {
       elements: Array.isArray(uiaInfo.elements) ? uiaInfo.elements : [],
       frameChanged: changed,
     },
+  };
+}
+
+async function captureSettleSample() {
+  let uiaInfo = null;
+  if (process.platform === 'win32') {
+    const raw = await callNativeWorker('observe', {
+      mode: currentMode,
+      includeScreenshot: false,
+      includeRegions: true,
+      excludedApps,
+      captureScope,
+      targetAppName,
+      excludePasswordFields,
+    });
+    if (raw && (raw.activeApp || Array.isArray(raw.elements))) {
+      uiaInfo = raw;
+    }
+  }
+
+  const activeApp = uiaInfo?.activeApp || {
+    appName: process.platform === 'win32' ? 'Desktop' : os.platform(),
+    windowTitle: 'Desktop Session',
+  };
+  if (uiaInfo?.excluded || isExcludedProcess(activeApp.appName)) {
+    return {
+      activeApp,
+      excluded: true,
+      frameHash: '',
+      regionHashes: [],
+      elements: [],
+      cursorBusy: false,
+      loading: false,
+    };
+  }
+
+  let regionHashes = Array.isArray(uiaInfo?.regionHashes) ? uiaInfo.regionHashes : [];
+  let frameHash = uiaInfo?.frameHash || '';
+  if (regionHashes.length === 0) {
+    try {
+      const sources = await desktopCapturer.getSources({
+        types: ['screen'],
+        thumbnailSize: { width: 64, height: 36 },
+      });
+      const screenSrc = sources[0];
+      if (screenSrc && screenSrc.thumbnail && !screenSrc.thumbnail.isEmpty()) {
+        const sz = screenSrc.thumbnail.getSize();
+        const bmp = screenSrc.thumbnail.toBitmap();
+        regionHashes = computeRegionHashesFromBGRA(bmp, sz.width, sz.height);
+        if (!frameHash) {
+          frameHash = crypto.createHash('sha1').update(bmp).digest('hex');
+        }
+      }
+    } catch {
+      // keep sample metadata even if thumbnail probe fails
+    }
+  }
+
+  return {
+    activeApp,
+    frameHash,
+    regionHashes,
+    elements: Array.isArray(uiaInfo?.elements) ? uiaInfo.elements : [],
+    cursorBusy: Boolean(uiaInfo?.cursorBusy),
+    loading: Boolean(uiaInfo?.loading),
   };
 }
 
@@ -671,6 +790,7 @@ function connectCompanionSocket() {
       }
 
       if (env.kind === 'cancel_pending') {
+        settleAbortVersion += 1;
         await callNativeWorker('cancel_pending', { reason: env.payload?.reason || 'Redirected' });
         updateOverlay({
           annotations: [],
@@ -682,6 +802,7 @@ function connectCompanionSocket() {
       }
 
       if (env.kind === 'release_all') {
+        settleAbortVersion += 1;
         await callNativeWorker('release_all', {});
         updateOverlay({ annotations: [], statusMessage: 'STOPPED — Released all keys & buttons' });
         return;
@@ -689,6 +810,8 @@ function connectCompanionSocket() {
 
       if (env.kind === 'action') {
         const t0 = Date.now();
+        const startAbortVersion = settleAbortVersion;
+        const beforeMeta = lastObservationMeta || {};
         const payload = { ...(env.payload || {}) };
         if (typeof payload.mode === 'string') {
           currentMode = payload.mode;
@@ -703,11 +826,29 @@ function connectCompanionSocket() {
         }
         const res = await callNativeWorker('action', payload);
         const actionName = String(payload.action || '');
+        let settleMs = 0;
+        let settleReason = 'skipped';
         if (!READ_ONLY_OS_ACTIONS.has(actionName)) {
-          // Give the target window a brief moment to paint, then send the strictly fresh observation BEFORE result
-          // so the server always verifies against the post-action screen.
-          await new Promise((r) => setTimeout(r, 120));
-          await sendHeartbeat(true);
+          if (res?.ok && !shuttingDown && settleAbortVersion === startAbortVersion) {
+            const settleRes = await waitUntilSettled(captureSettleSample, {
+              action: payload,
+              beforeActive: beforeMeta.activeApp || {},
+              beforeHash: beforeMeta.frameHash || '',
+              beforeRegions: beforeMeta.regionHashes || [],
+              isInterruptedFn: () => shuttingDown || settleAbortVersion !== startAbortVersion,
+            });
+            settleMs = settleRes.waitedMs;
+            settleReason = settleRes.reason;
+          } else if (settleAbortVersion !== startAbortVersion) {
+            settleReason = 'interrupted';
+          } else {
+            settleReason = 'action_failed';
+          }
+          // Send the strictly fresh post-settle observation BEFORE result
+          // so the server always verifies against the latest screen.
+          if (!shuttingDown) {
+            await sendHeartbeat(true);
+          }
         }
         if (wsClient && wsClient.readyState === WebSocket.OPEN) {
           wsClient.send(
@@ -718,8 +859,11 @@ function connectCompanionSocket() {
                 ok: Boolean(res?.ok),
                 adapter: 'windows_companion',
                 message: String(res?.message || 'Done'),
+                ...(res?.errorCode ? { errorCode: String(res.errorCode) } : {}),
                 data: res?.data && typeof res.data === 'object' ? res.data : undefined,
                 durationMs: Date.now() - t0,
+                settleMs,
+                settleReason,
               },
             }),
           );
@@ -963,6 +1107,7 @@ function createTray() {
 }
 
 async function triggerGlobalStop(reason) {
+  settleAbortVersion += 1;
   await callNativeWorker('release_all', {});
   updateOverlay({ annotations: [], statusMessage: `STOPPED — ${clipStatus(reason, 46)}` });
   if (wsClient && wsClient.readyState === WebSocket.OPEN) {
@@ -1102,10 +1247,11 @@ app.whenReady().then(async () => {
 
 app.on('before-quit', () => {
   shuttingDown = true;
+  settleAbortVersion += 1;
   globalShortcut.unregisterAll();
   if (heartbeatTimer) clearTimeout(heartbeatTimer);
   if (overlayHideTimer) clearTimeout(overlayHideTimer);
   try { wsClient?.close(); } catch {}
-  try { nativeWorker?.kill(); } catch {}
+  stopNativeWorker();
   try { serverChild?.kill(); } catch {}
 });

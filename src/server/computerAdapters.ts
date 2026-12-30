@@ -43,6 +43,8 @@ export interface ExecutionResult {
   errorCode?: string;
   data?: Record<string, unknown>;
   durationMs: number;
+  settleMs?: number;
+  settleReason?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -432,6 +434,28 @@ export class PlaywrightBrowserAdapter {
         case 'download_file': {
           return { ok: false, adapter: 'browser', message: 'Downloads require operator approval and Windows Companion or manual save.', durationMs: Date.now() - t0 };
         }
+        case 'open_app':
+        case 'open_file':
+        case 'search_files':
+        case 'list_apps':
+        case 'list_windows':
+        case 'focus_window':
+        case 'minimize_window':
+        case 'maximize_window':
+        case 'restore_window':
+        case 'close_window':
+        case 'clipboard_read':
+        case 'clipboard_write':
+        case 'media_key':
+        case 'set_volume':
+        case 'system_info':
+        case 'lock_screen':
+          return {
+            ok: false,
+            adapter: 'browser',
+            message: `Action "${action.action}" requires E.D.I.T.H. Desktop running and connected on Windows.`,
+            durationMs: Date.now() - t0,
+          };
         default:
           return { ok: true, adapter: 'browser', message: `Handled ${action.action}`, durationMs: Date.now() - t0 };
       }
@@ -673,6 +697,8 @@ export class WindowsCompanionBridge {
         ...(newTask ? { newTask: true } : {}),
       },
     });
+    const actionTimeoutMs =
+      action.action === 'open_app' || action.action === 'open_url' ? 16_000 : 12_000;
     return await new Promise<ExecutionResult>((resolve) => {
       const timer = setTimeout(() => {
         this.pendingResults.delete(env.id);
@@ -682,7 +708,7 @@ export class WindowsCompanionBridge {
           message: 'Windows Companion command timed out.',
           durationMs: Date.now() - t0,
         });
-      }, 10_000);
+      }, actionTimeoutMs);
       this.pendingResults.set(env.id, { resolve, timer, startedAt: t0 });
       if (this.wsSend) {
         this.wsSend(JSON.stringify(env));

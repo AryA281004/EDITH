@@ -7,7 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from acting import ActingLockBusyError, exclusive_acting_lock
+from acting import ActingLockBusyError, exclusive_acting_lock, read_lock_owner
+from decide.failure import FailureKind, classify_failure
 from done_state import check_done_against_state
 from privacy import (
     compute_visible_vault_rects,
@@ -66,11 +67,14 @@ class TypingPacingAndErrorCodesTests(unittest.TestCase):
             "read_only_field",
             "element_disabled",
             "background_focus",
+            "acting_lock_busy",
             "secure_field",
             "type_not_delivered",
             "type_too_long",
         ):
             self.assertIn(code, CLIENT_ERROR_CODES)
+        self.assertEqual(classify_failure("acting_lock_busy").kind, FailureKind.LOCK_BUSY)
+        self.assertIn("lock", format_recovery_hint("click", error_code="acting_lock_busy").lower())
 
 
 class ActingLockTests(unittest.TestCase):
@@ -97,6 +101,93 @@ class ActingLockTests(unittest.TestCase):
             # Re-acquiring after release succeeds cleanly
             with exclusive_acting_lock(lock_file, non_blocking=True):
                 self.assertTrue(lock_file.exists())
+                owner = read_lock_owner(lock_file)
+                self.assertIsNotNone(owner)
+                self.assertEqual(owner["pid"], os.getpid())
+            self.assertIsNone(read_lock_owner(lock_file))
+
+    def test_wait_retries_until_short_lock_releases_and_reports_owner_pid(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            lock_file = Path(td) / "retry.acting.lock"
+            # Hold lock in a subprocess for 0.18s; waiter with wait_s=1.0 must succeed
+            holder_script = (
+                "import sys, time\n"
+                "sys.path.insert(0, %r)\n"
+                "from acting import exclusive_acting_lock\n"
+                "with exclusive_acting_lock(%r, non_blocking=True):\n"
+                "    print('LOCKED', flush=True)\n"
+                "    time.sleep(0.18)\n"
+            ) % (str(Path(__file__).parent), str(lock_file))
+            with subprocess.Popen(
+                [sys.executable, "-c", holder_script],
+                stdout=subprocess.PIPE,
+                text=True,
+            ) as proc:
+                assert proc.stdout is not None
+                self.assertEqual(proc.stdout.readline().strip(), "LOCKED")
+                # Short timeout must fail with owner PID reported
+                with self.assertRaises(ActingLockBusyError) as ctx:
+                    with exclusive_acting_lock(lock_file, non_blocking=True, wait_s=0.05):
+                        pass
+                self.assertIn(f"PID {proc.pid}", str(ctx.exception))
+                # Longer timeout waits for release and succeeds cleanly
+                with exclusive_acting_lock(lock_file, non_blocking=True, wait_s=1.5):
+                    self.assertEqual(read_lock_owner(lock_file)["pid"], os.getpid())
+                proc.wait(timeout=5)
+            # Cleanup also runs when an exception escapes the locked body
+            with self.assertRaises(RuntimeError):
+                with exclusive_acting_lock(lock_file, non_blocking=True):
+                    raise RuntimeError("boom")
+            self.assertIsNone(read_lock_owner(lock_file))
+            with exclusive_acting_lock(lock_file, non_blocking=True):
+                pass
+
+
+class HeldInputTrackingTests(unittest.TestCase):
+    def test_only_actually_held_injected_inputs_are_released(self) -> None:
+        from win32_hooks import (
+            note_injected_key,
+            note_injected_mouse_button,
+            release_held_inputs,
+            take_tracked_held_inputs,
+        )
+
+        # Start clean — nothing held means emergency release must emit zero UP events (no phantom RIGHTUP!)
+        take_tracked_held_inputs()
+        keys_up: list[int] = []
+        btns_up: list[str] = []
+        release_held_inputs(keys_up.append, btns_up.append)
+        self.assertEqual(keys_up, [])
+        self.assertEqual(btns_up, [])
+
+        # Complete left click (down + up) leaves nothing stuck and sends zero button-ups
+        note_injected_mouse_button("left", False)
+        note_injected_mouse_button("left", True)
+        release_held_inputs(keys_up.append, btns_up.append)
+        self.assertEqual(keys_up, [])
+        self.assertEqual(btns_up, [])
+
+        # Held left button ONLY sends ONLY LEFTUP (no RIGHTUP or MIDDLEUP)
+        note_injected_mouse_button("left", False)
+        release_held_inputs(keys_up.append, btns_up.append)
+        self.assertEqual(keys_up, [])
+        self.assertEqual(btns_up, ["left"])
+
+        # Subsequent release emits nothing (no duplicate release)
+        keys_up.clear()
+        btns_up.clear()
+        release_held_inputs(keys_up.append, btns_up.append)
+        self.assertEqual(keys_up, [])
+        self.assertEqual(btns_up, [])
+
+        # Stuck drag + modifier releases ONLY those exact inputs (non-modifier ignored)
+        note_injected_mouse_button("left", False)
+        note_injected_key(0x11, False)  # VK_CONTROL
+        note_injected_key(0x41, False)  # 'A' (non-modifier ignored)
+        release_held_inputs(keys_up.append, btns_up.append)
+        self.assertEqual(keys_up, [0x11])
+        self.assertEqual(btns_up, ["left"])
+
 
 
 class PrivacyBlackoutTests(unittest.TestCase):

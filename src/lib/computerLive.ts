@@ -836,15 +836,17 @@ export function mapLiveToolCallToAction(
         expectedOutcome,
       };
       break;
-    case 'computer_open_app':
+    case 'computer_open_app': {
+      const appName = args.appName ?? args.app;
       raw = {
         action: 'open_app',
-        appName: args.appName,
-        rawCommand: `open app ${args.appName || ''}`,
+        appName,
+        rawCommand: `open app ${appName || ''}`,
         reasonSummary,
         expectedOutcome,
       };
       break;
+    }
     case 'computer_open_url':
       raw = {
         action: 'open_url',

@@ -116,8 +116,11 @@ test('Drive typing speed profile enforces 15 ms/char floor', () => {
 
 test('buildRecoveryHint maps typed CLIENT_ERROR_CODES to actionable hints', () => {
   assert.equal(CLIENT_ERROR_CODES.has('stale_target'), true);
+  assert.equal(CLIENT_ERROR_CODES.has('acting_lock_busy'), true);
   assert.equal(CLIENT_ERROR_CODES.has('type_too_long'), true);
   assert.match(buildRecoveryHint({ action: 'click #2', errorCode: 'stale_target' }), /re-observe/i);
+  assert.match(buildRecoveryHint({ action: 'click #2', errorCode: 'acting_lock_busy' }), /lock/i);
+  assert.doesNotMatch(buildRecoveryHint({ action: 'click #2', errorCode: 'background_focus' }), /acting lock/i);
   assert.match(buildRecoveryHint({ action: 'type', errorCode: 'type_too_long' }), /1000-character/i);
   assert.match(buildRecoveryHint({ action: 'type', errorCode: 'secure_field' }), /blocked/i);
   assert.match(buildRecoveryHint({ action: 'click', repeats: 2 }), /2 times/i);

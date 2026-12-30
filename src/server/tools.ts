@@ -8,6 +8,7 @@ import {
   isInstanceTool,
 } from '../lib/instanceGuard';
 import { computeBrainSpeedScore, computeSystemHealthScore } from '../lib/localContext';
+import { COMPUTER_LIVE_TOOL_SPECS, mapLiveToolCallToAction } from '../lib/computerLive';
 import type { ComputerAdapterKind, ExecutionMode } from '../lib/computerUse';
 import { computerEngine } from './computerEngine';
 import { loadState, recordAction, saveState, type ReconFinding } from './db';
@@ -607,7 +608,55 @@ export const EDITH_FUNCTION_TOOLS = [
       required: ['mode'],
     },
   },
+  ...COMPUTER_LIVE_TOOL_SPECS.filter((spec) =>
+    [
+      'computer_open_app',
+      'computer_open_url',
+      'computer_list_apps',
+      'computer_search_files',
+      'computer_open_file',
+      'computer_list_windows',
+      'computer_focus_window',
+      'computer_window_control',
+      'computer_media',
+      'computer_clipboard',
+      'computer_system_info',
+    ].includes(spec.name),
+  ).map((spec) => ({
+    type: 'function' as const,
+    name: spec.name,
+    description: spec.description,
+    parameters: lowerSchemaTypes(spec.parameters as unknown as Record<string, unknown>),
+  })),
 ];
+
+const DIRECT_COMPUTER_OS_TOOL_NAMES = new Set([
+  'computer_open_app',
+  'computer_open_url',
+  'computer_list_apps',
+  'computer_search_files',
+  'computer_open_file',
+  'computer_list_windows',
+  'computer_focus_window',
+  'computer_window_control',
+  'computer_media',
+  'computer_clipboard',
+  'computer_system_info',
+]);
+
+function lowerSchemaTypes(obj: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (k === 'type' && typeof v === 'string') {
+      out[k] = v.toLowerCase();
+    } else if (v && typeof v === 'object' && !Array.isArray(v)) {
+      out[k] = lowerSchemaTypes(v as Record<string, unknown>);
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
 
 export function computeMachineStats() {
   const s = loadState();
@@ -1339,8 +1388,8 @@ export async function executeToolCall(
       break;
     }
     case 'spotify_play': {
+      const query = args.query ? String(args.query).trim() : '';
       try {
-        const query = args.query ? String(args.query).trim() : '';
         const pref =
           args.type === 'artist' || args.type === 'album' || args.type === 'playlist'
             ? args.type
@@ -1350,7 +1399,42 @@ export async function executeToolCall(
           ? await playBySearchQuery(ctx, query, pref, deviceId)
           : await playSpotify(ctx, { deviceId });
       } catch (err) {
-        output = { error: (err as Error).message };
+        const msg = (err as Error).message || 'Spotify playback failed.';
+        const status = (err as { status?: number })?.status;
+        const notConnected = status === 401 || /not connected|expired or invalid/i.test(msg);
+        const spotifyLauncher = s.apps.find(
+          (a) =>
+            a.enabled &&
+            a.kind === 'launcher' &&
+            /spotify/i.test(`${a.name} ${a.endpointUrl || ''}`),
+        );
+        const encodedQ = query ? encodeURIComponent(query) : '';
+        const launcherUrl =
+          spotifyLauncher?.endpointUrl && encodedQ
+            ? spotifyLauncher.endpointUrl.replace(/\{\{query\}\}/g, encodedQ)
+            : encodedQ
+              ? `https://open.spotify.com/search/${encodedQ}`
+              : 'https://open.spotify.com';
+        output = {
+          ok: false,
+          spotifyConnected: !notConnected,
+          reason: notConnected ? 'spotify_not_connected' : status === 404 ? 'no_active_device_or_match' : 'spotify_error',
+          error: msg,
+          ...(notConnected
+            ? {
+                nextStep:
+                  'Open /spotify to reconnect your Spotify account (note: custom Spotify launcher apps only open search links and cannot start playback via API).',
+              }
+            : {}),
+          ...(query
+            ? {
+                fallbackLauncher: {
+                  appName: spotifyLauncher?.name || 'Spotify Web Search',
+                  launchUrl: launcherUrl,
+                },
+              }
+            : {}),
+        };
       }
       break;
     }
@@ -1600,6 +1684,28 @@ export async function executeToolCall(
       break;
     }
     default:
+      if (DIRECT_COMPUTER_OS_TOOL_NAMES.has(name)) {
+        const mapped = mapLiveToolCallToAction(name, args);
+        if (!mapped.ok) {
+          output = { ok: false, error: mapped.error };
+          break;
+        }
+        try {
+          const step = await computerEngine.executeSingleAction(mapped.value, { newTask: true });
+          output = {
+            ok: step.status !== 'error' && step.status !== 'blocked',
+            status: step.status,
+            mode: step.mode,
+            summary: step.summary,
+            errorCode: step.execution?.errorCode,
+            data: step.execution?.data,
+            extractedData: computerEngine.getSession()?.extractedData?.slice(0, 1200) || undefined,
+          };
+        } catch (err) {
+          output = { ok: false, error: (err as Error).message };
+        }
+        break;
+      }
       output = { error: `Unknown tool: ${name}` };
   }
 

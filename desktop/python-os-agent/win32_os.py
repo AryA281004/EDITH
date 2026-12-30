@@ -22,6 +22,7 @@ from privacy import (
     is_password_manager_window,
     paint_blackout_rects_bgra,
 )
+from settle import has_busy_indicator
 from protocol import (
     BLOCKED_DIR_NAMES,
     DRIVE_TYPE_MIN_DELAY_MS,
@@ -126,6 +127,9 @@ WS_EX_LAYERED = 0x00080000
 ES_PASSWORD = 0x0020
 LWA_ALPHA = 0x00000002
 DWMWA_CLOAKED = 14
+CURSOR_SHOWING = 0x00000001
+IDC_WAIT = 32514
+IDC_APPSTARTING = 32650
 
 INTERACTIVE_UIA_TYPES = {
     "ButtonControl",
@@ -224,6 +228,15 @@ class SYSTEM_POWER_STATUS(ctypes.Structure):
     ]
 
 
+class CURSORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("flags", wintypes.DWORD),
+        ("hCursor", wintypes.HANDLE),
+        ("ptScreenPos", wintypes.POINT),
+    ]
+
+
 # Configure 64-bit safe argtypes/restypes for every Win32 call
 user32.GetForegroundWindow.argtypes = []
 user32.GetForegroundWindow.restype = wintypes.HWND
@@ -277,6 +290,75 @@ user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 user32.GetClassNameW.restype = ctypes.c_int
 user32.FindWindowExW.argtypes = [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
 user32.FindWindowExW.restype = wintypes.HWND
+try:
+    user32.GetCursorInfo.argtypes = [ctypes.POINTER(CURSORINFO)]
+    user32.GetCursorInfo.restype = wintypes.BOOL
+    user32.LoadCursorW.argtypes = [wintypes.HINSTANCE, ctypes.c_void_p]
+    user32.LoadCursorW.restype = wintypes.HANDLE
+except Exception:
+    pass
+_BUSY_CURSOR_HANDLES: Optional[set[int]] = None
+
+
+def _is_cursor_busy() -> bool:
+    global _BUSY_CURSOR_HANDLES
+    try:
+        if _BUSY_CURSOR_HANDLES is None:
+            handles: set[int] = set()
+            for res_id in (IDC_WAIT, IDC_APPSTARTING):
+                h = user32.LoadCursorW(None, ctypes.c_void_p(res_id))
+                if h:
+                    handles.add(int(h))
+            _BUSY_CURSOR_HANDLES = handles
+        if not _BUSY_CURSOR_HANDLES:
+            return False
+        ci = CURSORINFO()
+        ci.cbSize = ctypes.sizeof(CURSORINFO)
+        if not user32.GetCursorInfo(ctypes.byref(ci)):
+            return False
+        if not (ci.flags & CURSOR_SHOWING):
+            return False
+        return bool(ci.hCursor) and int(ci.hCursor) in _BUSY_CURSOR_HANDLES
+    except Exception:
+        return False
+
+
+def _compute_region_hashes_bgra(
+    raw_bytes: bytes,
+    width: int,
+    height: int,
+    cols: int = 8,
+    rows: int = 6,
+) -> list[str]:
+    if not raw_bytes or width < cols or height < rows:
+        return []
+    hashes: list[str] = []
+    tile_w = width / float(cols)
+    tile_h = height / float(rows)
+    step_x = max(1, int(tile_w // 8))
+    step_y = max(1, int(tile_h // 8))
+    buf_len = len(raw_bytes)
+    for r in range(rows):
+        y0 = int(r * tile_h)
+        y1 = min(height, int((r + 1) * tile_h))
+        for c in range(cols):
+            x0 = int(c * tile_w)
+            x1 = min(width, int((c + 1) * tile_w))
+            h = 0x811C9DC5
+            for y in range(y0, y1, step_y):
+                row_off = y * width * 4
+                for x in range(x0, x1, step_x):
+                    i = row_off + x * 4
+                    if i + 2 >= buf_len:
+                        continue
+                    h ^= raw_bytes[i] & 0xFC
+                    h = (h * 0x01000193) & 0xFFFFFFFF
+                    h ^= raw_bytes[i + 1] & 0xFC
+                    h = (h * 0x01000193) & 0xFFFFFFFF
+                    h ^= raw_bytes[i + 2] & 0xFC
+                    h = (h * 0x01000193) & 0xFFFFFFFF
+            hashes.append(f"{h:08x}")
+    return hashes
 try:
     user32.GetLayeredWindowAttributes.argtypes = [
         wintypes.HWND,
@@ -1197,14 +1279,18 @@ class WindowsOsEngine:
                     if target_needle not in hay:
                         excluded_rects.append(w["box"])
 
-        include_ss = payload.get("includeScreenshot", True)
+        include_ss = bool(payload.get("includeScreenshot", True))
+        include_regions = bool(payload.get("includeRegions", False) or include_ss)
         force_ss = bool(payload.get("forceScreenshot", False))
-        screenshot_data_url, frame_changed, frame_hash = self._capture_screen_internal(
+        screenshot_data_url, frame_changed, frame_hash, region_hashes = self._capture_screen_internal(
             (cap_x, cap_y, cap_w, cap_h),
             excluded_rects,
-            bool(include_ss),
+            include_ss,
             force_encode=force_ss,
+            include_regions=include_regions,
         )
+        cursor_busy = _is_cursor_busy()
+        loading = bool(cursor_busy or has_busy_indicator(elements))
 
         out: dict[str, Any] = {
             "ok": True,
@@ -1216,12 +1302,16 @@ class WindowsOsEngine:
             "windows": windows,
             "elements": elements,
             "frameChanged": frame_changed,
+            "cursorBusy": cursor_busy,
+            "loading": loading,
             "durationUs": max(1, (time.perf_counter_ns() - t0) // 1000),
         }
         if screenshot_data_url:
             out["screenshotDataUrl"] = screenshot_data_url
         if frame_hash:
             out["frameHash"] = frame_hash
+        if region_hashes:
+            out["regionHashes"] = region_hashes
         return out
 
     def _capture_screen_internal(
@@ -1230,7 +1320,8 @@ class WindowsOsEngine:
         excluded_rects: list[dict[str, int]],
         encode_jpeg: bool,
         force_encode: bool = False,
-    ) -> tuple[Optional[str], bool, Optional[str]]:
+        include_regions: bool = False,
+    ) -> tuple[Optional[str], bool, Optional[str], list[str]]:
         src_x, src_y, src_w, src_h = bounds
 
         max_w = 1280
@@ -1243,7 +1334,7 @@ class WindowsOsEngine:
 
         hdc_screen = user32.GetDC(None)
         if not hdc_screen:
-            return (None, False, None)
+            return (None, False, None, [])
         hdc_mem = gdi32.CreateCompatibleDC(hdc_screen)
         hbm = gdi32.CreateCompatibleBitmap(hdc_screen, src_w, src_h)
         if not hdc_mem or not hbm:
@@ -1252,7 +1343,7 @@ class WindowsOsEngine:
             if hdc_mem:
                 gdi32.DeleteDC(hdc_mem)
             user32.ReleaseDC(None, hdc_screen)
-            return (None, False, None)
+            return (None, False, None, [])
 
         old = gdi32.SelectObject(hdc_mem, hbm)
         gdi32.BitBlt(hdc_mem, 0, 0, src_w, src_h, hdc_screen, src_x, src_y, SRCCOPY)
@@ -1277,7 +1368,7 @@ class WindowsOsEngine:
         user32.ReleaseDC(None, hdc_screen)
 
         if lines == 0:
-            return (None, False, None)
+            return (None, False, None, [])
 
         raw_ba = bytearray(bytes(bgra))
         if excluded_rects:
@@ -1293,12 +1384,13 @@ class WindowsOsEngine:
             )
         raw_bytes = bytes(raw_ba)
         frame_hash = fnv1a_64_hex(raw_bytes)
+        region_hashes = _compute_region_hashes_bgra(raw_bytes, src_w, src_h) if include_regions else []
         with self._lock:
             changed = self._last_frame_hash != frame_hash
             self._last_frame_hash = frame_hash
 
         if not encode_jpeg or (not changed and not force_encode) or Image is None:
-            return (None, changed, frame_hash)
+            return (None, changed, frame_hash, region_hashes)
 
         try:
             img = Image.frombuffer("RGBA", (src_w, src_h), raw_bytes, "raw", "BGRA", 0, 1).convert(
@@ -1311,9 +1403,9 @@ class WindowsOsEngine:
             out_buf = io.BytesIO()
             img.save(out_buf, format="JPEG", quality=74)
             data_url = f"data:image/jpeg;base64,{base64_encode(out_buf.getvalue())}"
-            return (data_url, changed, frame_hash)
+            return (data_url, changed, frame_hash, region_hashes)
         except Exception:
-            return (None, changed, frame_hash)
+            return (None, changed, frame_hash, region_hashes)
 
     def _invalidate_uia_cache(self) -> None:
         self._uia_cache: Optional[dict[str, Any]] = None
@@ -1580,22 +1672,51 @@ class WindowsOsEngine:
             except Exception as exc:
                 errors.append(f"{allowlisted}: {exc}")
 
-        # Try known per-user install paths and URI handlers for common Windows apps
+        # Try known per-user install paths, Store AppIDs, and URI handlers for common Windows apps
         extra_targets: list[str] = []
-        if needle == "spotify":
+        if needle in ("whatsapp", "whatsapp desktop", "wa"):
+            extra_targets.extend([
+                "whatsapp:",
+                r"shell:AppsFolder\5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App",
+            ])
+        elif needle == "spotify":
             appdata = os.environ.get("APPDATA", "")
             if appdata:
                 extra_targets.append(str(Path(appdata) / "Spotify" / "Spotify.exe"))
             extra_targets.append("spotify:")
-        elif needle in ("code", "vscode"):
+        elif needle in ("code", "vscode", "vs code"):
             local_app = os.environ.get("LOCALAPPDATA", "")
             if local_app:
                 extra_targets.append(
                     str(Path(local_app) / "Programs" / "Microsoft VS Code" / "Code.exe")
                 )
+        elif needle in ("telegram", "telegram desktop"):
+            extra_targets.append("tg:")
+        elif needle == "discord":
+            extra_targets.append("discord:")
+        elif needle == "slack":
+            extra_targets.append("slack:")
+        elif needle in ("teams", "microsoft teams", "ms teams"):
+            extra_targets.append("msteams:")
+        elif needle in ("settings", "windows settings"):
+            extra_targets.append("ms-settings:")
+        elif needle in ("store", "microsoft store", "windows store"):
+            extra_targets.append("ms-windows-store:")
+        elif needle in ("clock", "timer", "alarm", "alarms"):
+            extra_targets.append("ms-clock:")
+        elif needle == "camera":
+            extra_targets.append("microsoft.windows.camera:")
+        elif needle == "photos":
+            extra_targets.append("ms-photos:")
+        elif needle in ("mail", "outlook"):
+            extra_targets.append("outlook:")
 
         for target in extra_targets:
-            if target.endswith(":"):
+            if target.endswith(":") or target.lower().startswith("shell:appsfolder\\"):
+                if target.lower().startswith("shell:appsfolder\\"):
+                    app_id = target.split("\\", 1)[1]
+                    if not is_safe_apps_folder_id(app_id):
+                        continue
                 try:
                     _shell_execute_open(target)
                     return f"Launched {app_key} via URI ({target})"
@@ -1875,7 +1996,7 @@ class WindowsOsEngine:
             }
         if act not in READ_ONLY_OS_ACTIONS:
             try:
-                with exclusive_acting_lock(non_blocking=True):
+                with exclusive_acting_lock(non_blocking=True, wait_s=0.75):
                     return self._execute_action_locked(
                         payload, act, t0, char_delay_ms, drag_steps, drag_step_ms
                     )
@@ -1883,7 +2004,7 @@ class WindowsOsEngine:
                 return {
                     "ok": False,
                     "engine": ENGINE_NAME,
-                    "errorCode": "background_focus",
+                    "errorCode": "acting_lock_busy",
                     "message": str(exc),
                     "durationUs": max(1, (time.perf_counter_ns() - t0) // 1000),
                 }

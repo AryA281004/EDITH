@@ -55,6 +55,19 @@ import { evaluateFastDecision, streamPlanCommands, verifyActionOutcome } from '.
 import { loadState, recordAction, saveState } from './db';
 import { eventBus } from './eventBus';
 
+const NON_VISUAL_OS_ACTIONS = new Set<string>([
+  'open_app',
+  'open_file',
+  'search_files',
+  'list_apps',
+  'list_windows',
+  'system_info',
+  'clipboard_read',
+  'clipboard_write',
+  'media_key',
+  'set_volume',
+]);
+
 class ComputerUseEngine {
   private session: ComputerSessionSnapshot | null = null;
   private lastObservation: ScreenObservation | null = null;
@@ -467,9 +480,32 @@ class ComputerUseEngine {
       });
     }
 
-    // 1. Observe before acting
+    // 1. Observe before acting (skip heavy screenshot capture for direct non-visual OS commands)
     const tObs0 = Date.now();
-    const beforeObs = this.lastObservation || (await this.observe({ adapter, includeScreenshot: true }));
+    const isNonVisual = NON_VISUAL_OS_ACTIONS.has(action.action);
+    const beforeObs: ScreenObservation =
+      this.lastObservation ||
+      (isNonVisual
+        ? {
+            id: `obs-light-${tObs0}`,
+            ts: tObs0,
+            source: adapter === 'windows_companion' ? 'windows_companion' : 'display_share',
+            adapter,
+            activeApp: { appName: 'Desktop', windowTitle: '' },
+            viewport: { width: 1280, height: 720 },
+            changedFromPrevious: false,
+            loading: false,
+            dialogs: [],
+            errors: [],
+            summary: 'Lightweight direct OS command context',
+            frameHash: `light-${tObs0}`,
+            visibleText: '',
+            elements: [],
+            redactedTypes: [],
+            captureScope: policy.captureScope,
+            excludedAppsApplied: policy.excludedApps,
+          }
+        : await this.observe({ adapter, includeScreenshot: true }));
     const observationMs = opts?.observationMs ?? (Date.now() - tObs0);
 
     // Resolve target UI element (#N handle, named label match, spatial coordinates, or focused caret)
@@ -865,12 +901,18 @@ class ComputerUseEngine {
     session.heldKeys = held.keys;
     session.heldButtons = held.buttons;
 
-    // 7. Re-observe & verify (honest verification!)
+    // 7. Re-observe & verify (skip screenshot re-capture on read-only/non-visual metadata actions)
     const tResp0 = Date.now();
     const afterObs =
-      safety.simulateOnly || adapter === 'screen_observer'
+      safety.simulateOnly ||
+      adapter === 'screen_observer' ||
+      action.action === 'search_files' ||
+      action.action === 'list_apps' ||
+      action.action === 'list_windows' ||
+      action.action === 'system_info' ||
+      action.action === 'clipboard_read'
         ? beforeObs
-        : await this.observe({ adapter, includeScreenshot: true }).catch(() => beforeObs);
+        : await this.observe({ adapter, includeScreenshot: !isNonVisual }).catch(() => beforeObs);
     const appResponseMs = Date.now() - tResp0;
 
     const verification = verifyActionOutcome({
@@ -903,7 +945,7 @@ class ComputerUseEngine {
       hearMs: opts?.transportMs ?? 0,
       planMs,
       actMs: dispatchMs,
-      settleMs: appResponseMs,
+      settleMs: execRes.settleMs ?? appResponseMs,
       verifyMs,
     };
     console.info(

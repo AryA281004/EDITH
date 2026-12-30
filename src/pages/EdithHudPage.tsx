@@ -20,7 +20,12 @@ import {
 import { toast } from 'sonner';
 import '../styles/hud.css';
 import { ApprovalBell } from '../components/ApprovalBell';
-import { SentinelCanvas } from '../components/SentinelCanvas';
+import { SentinelHead, type SentinelLoadInfo } from '../components/SentinelHead';
+import {
+  SentinelTransitionCanvas,
+  type SentinelAnchors,
+  type TransitionStateRef,
+} from '../components/SentinelTransitionCanvas';
 import { VisionMode } from '../components/VisionMode';
 import { HudLeftPanel } from '../components/hud/HudLeftPanel';
 import {
@@ -212,6 +217,42 @@ export function EdithHudPage() {
   const [showSettings, setShowSettings] = useState(false);
   const [vision, setVision] = useState(false);
   const [sentinelPulse, setSentinelPulse] = useState(0);
+  const [sentinelLoad, setSentinelLoad] = useState<SentinelLoadInfo>({
+    stage: 'scripts',
+    progress: 0,
+    ready: false,
+    error: null,
+  });
+  const [sentinelTimedOut, setSentinelTimedOut] = useState(false);
+  const [sentinelReloadKey, setSentinelReloadKey] = useState(0);
+  const [awakenPending, setAwakenPending] = useState(false);
+  const [reducedMotion] = useState(() => {
+    try {
+      return typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    } catch {
+      return false;
+    }
+  });
+  const sentinelBgRef = useRef<HTMLDivElement | null>(null);
+  const transitionRef = useRef<TransitionStateRef>({
+    progress: 0,
+    dir: 0,
+    active: false,
+  });
+  const anchorsRef = useRef<SentinelAnchors>({
+    headCx: 0.5,
+    headCy: 0.34,
+    headRx: 0.085,
+    headRy: 0.17,
+    neckCx: 0.5,
+    neckCy: 0.56,
+    chestCx: 0.5,
+    chestCy: 0.85,
+    leftEyeX: 0.47,
+    leftEyeY: 0.34,
+    rightEyeX: 0.53,
+    rightEyeY: 0.34,
+  });
 
   const [stats, setStats] = useState<MachineStats | null>(null);
   const [computerMode, setComputerMode] = useState<'dry_run' | 'guide' | 'background' | 'drive'>('dry_run');
@@ -1644,8 +1685,112 @@ export function EdithHudPage() {
     };
   }, [interrupt, stopMic]);
 
-  const showSentinel =
+  const wantSentinel =
     settings.visualMode === 'sentinel' || (settings.visualMode === 'auto' && phase !== 'idle');
+  const sentinelFailed = Boolean(sentinelLoad.error) || sentinelTimedOut;
+  const awakening = (wantSentinel || awakenPending) && !sentinelLoad.ready && !sentinelFailed;
+  const showSentinel = (wantSentinel || awakenPending) && sentinelLoad.ready && !sentinelFailed;
+  const showSentinelRef = useRef(showSentinel);
+  showSentinelRef.current = showSentinel;
+
+  const handleSentinelProgress = useCallback((info: SentinelLoadInfo) => {
+    setSentinelLoad(info);
+    if (info.ready) {
+      setSentinelTimedOut(false);
+      setAwakenPending((pending) => {
+        if (pending) {
+          update({ visualMode: 'sentinel' });
+        }
+        return false;
+      });
+    }
+  }, [update]);
+
+  const handleRetrySentinel = useCallback(() => {
+    setSentinelTimedOut(false);
+    setSentinelLoad({ stage: 'scripts', progress: 0.05, ready: false, error: null });
+    setAwakenPending(true);
+    setSentinelReloadKey((k) => k + 1);
+  }, []);
+
+  const handleSentinelAnchors = useCallback((anchors: SentinelAnchors) => {
+    anchorsRef.current = anchors;
+  }, []);
+
+  useEffect(() => {
+    if (!awakening) return;
+    const timer = window.setTimeout(() => {
+      setSentinelTimedOut(true);
+    }, 15000);
+    return () => window.clearTimeout(timer);
+  }, [awakening, sentinelReloadKey]);
+
+  // Smooth reversible transition driver (orb -> awaken: 1.2s, awaken -> orb: 0.9s; reduced motion: 0.26s fade)
+  useEffect(() => {
+    const tr = transitionRef.current;
+    const target = showSentinel ? 1 : 0;
+    if (Math.abs(tr.progress - target) < 0.001 && !tr.active) {
+      if (sentinelBgRef.current) {
+        sentinelBgRef.current.style.opacity = target === 1 ? '1' : '0';
+      }
+      return;
+    }
+    tr.dir = target > tr.progress ? 1 : -1;
+    tr.active = true;
+
+    let raf = 0;
+    let last = performance.now();
+    const step = (now: number) => {
+      const dt = Math.min(0.05, Math.max(0.001, (now - last) / 1000));
+      last = now;
+      const dur = reducedMotion ? 0.26 : tr.dir > 0 ? 1.2 : 0.9;
+      tr.progress = Math.min(1, Math.max(0, tr.progress + (tr.dir * dt) / dur));
+      const p = tr.progress;
+
+      // Sync iframe backdrop opacity cleanly (cross-fade for reduced motion, staggered reveal otherwise)
+      if (sentinelBgRef.current) {
+        const bgOp = reducedMotion
+          ? p
+          : Math.min(1, Math.max(0, (p - 0.14) / 0.34));
+        sentinelBgRef.current.style.opacity = bgOp.toFixed(3);
+      }
+
+      // Sync orb button swell/collapse & opacity cleanly (orb untouched when steady at p=0)
+      const orbEl = coreBtnRef.current;
+      if (orbEl) {
+        if (reducedMotion) {
+          orbEl.style.opacity = (1 - p).toFixed(3);
+          orbEl.style.transform = '';
+        } else if (p <= 0.001) {
+          orbEl.style.opacity = '';
+          orbEl.style.transform = '';
+        } else {
+          const swell = 1 + 0.16 * Math.sin(Math.min(1, p / 0.45) * Math.PI * 0.5) * (1 - Math.min(1, p / 0.55));
+          const orbFade = 1 - Math.min(1, Math.max(0, (p - 0.04) / 0.28));
+          orbEl.style.opacity = orbFade.toFixed(3);
+          orbEl.style.transform = `scale(${swell.toFixed(3)})`;
+        }
+      }
+
+      if ((tr.dir > 0 && p >= 0.999) || (tr.dir < 0 && p <= 0.001)) {
+        tr.progress = tr.dir > 0 ? 1 : 0;
+        tr.dir = 0;
+        tr.active = false;
+        if (sentinelBgRef.current) {
+          sentinelBgRef.current.style.opacity = tr.progress === 1 ? '1' : '0';
+        }
+        if (orbEl && tr.progress === 0) {
+          orbEl.style.opacity = '';
+          orbEl.style.transform = '';
+        }
+        return;
+      }
+      raf = requestAnimationFrame(step);
+    };
+
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [showSentinel, reducedMotion]);
 
   // WebGL2 Neural Orb / Classic Filament Sphere audio-reactive animation loop
   useEffect(() => {
@@ -1714,7 +1859,7 @@ export function EdithHudPage() {
         coreBtnRef.current?.style.setProperty('--orb-glow', peakEnv.toFixed(3));
       }
 
-      if (settingsRef.current.visualMode === 'sentinel' || (settingsRef.current.visualMode === 'auto' && p !== 'idle')) {
+      if (!transitionRef.current.active && showSentinelRef.current) {
         return;
       }
 
@@ -1804,17 +1949,32 @@ export function EdithHudPage() {
     >
       <div className="jv-grid" aria-hidden="true" />
 
-      {showSentinel && (
-        <div className="jv-sentinel-bg" aria-hidden="true">
-          <SentinelCanvas
-            accent={accent}
-            phase={phase === 'idle' ? 'listening' : phase}
-            audioLevel={Math.min(1, sentinelPulse)}
-            wireframeDensity={1}
-            cameraPreset="hero"
-          />
-        </div>
-      )}
+      <div
+        ref={sentinelBgRef}
+        className="jv-sentinel-bg"
+        aria-hidden="true"
+        style={{ opacity: showSentinel ? 1 : 0 }}
+      >
+        <SentinelHead
+          state={phase}
+          visible={showSentinel}
+          wake={awakening || showSentinel}
+          level={Math.min(1, sentinelPulse)}
+          levelRef={levelRef}
+          transitionRef={transitionRef}
+          onAnchors={handleSentinelAnchors}
+          reloadKey={sentinelReloadKey}
+          onLoadProgress={handleSentinelProgress}
+          opacity={1}
+        />
+      </div>
+
+      <SentinelTransitionCanvas
+        transitionRef={transitionRef}
+        orbButtonRef={coreBtnRef}
+        anchorsRef={anchorsRef}
+        reducedMotion={reducedMotion}
+      />
 
       {vision && (
         <VisionMode
@@ -2106,11 +2266,36 @@ export function EdithHudPage() {
               data-testid="neural-orb-canvas"
               className="jv-canvas"
             />
+            {awakening && (
+              <svg
+                className="jv-awaken-ring"
+                viewBox="0 0 400 400"
+                aria-hidden="true"
+                data-testid="awaken-progress-ring"
+                data-stage={sentinelLoad.stage}
+              >
+                <circle className="jv-awaken-ring-track" cx="200" cy="200" r="196" />
+                <circle
+                  className="jv-awaken-ring-arc"
+                  cx="200"
+                  cy="200"
+                  r="196"
+                  strokeDasharray={2 * Math.PI * 196}
+                  strokeDashoffset={2 * Math.PI * 196 * (1 - Math.max(0.04, Math.min(1, sentinelLoad.progress)))}
+                />
+              </svg>
+            )}
           </button>
 
           <div className="jv-status" role="status">
             <span className="jv-dot" />
-            <span>{statusText}</span>
+            <span>
+              {awakening
+                ? `Awakening E.D.I.T.H. · ${Math.round(sentinelLoad.progress * 100)}%`
+                : sentinelFailed && (wantSentinel || awakenPending)
+                  ? 'Awaken timed out — staying on orb'
+                  : statusText}
+            </span>
           </div>
 
           <div className="jv-mode-row">
@@ -2123,17 +2308,39 @@ export function EdithHudPage() {
               <Eye size={14} aria-hidden="true" />
               <span>{vision ? 'Exit Vision' : 'Vision Mode'}</span>
             </button>
-            <button
-              type="button"
-              data-testid="hud-awaken-toggle"
-              className={`jv-vis-pill ${showSentinel ? 'jv-on' : 'jv-ghost'}`}
-              onClick={() => update({ visualMode: showSentinel ? 'orb' : 'sentinel' })}
-              aria-pressed={showSentinel}
-              title="Toggle between Orb Mode (Standby) and Sentinel 3D Awaken Mode"
-            >
-              <Sparkles size={14} aria-hidden="true" />
-              <span>{showSentinel ? 'Orb Mode' : 'Awaken 3D'}</span>
-            </button>
+            {sentinelFailed && (wantSentinel || awakenPending) ? (
+              <button
+                type="button"
+                data-testid="hud-awaken-retry"
+                className="jv-vis-pill jv-on"
+                onClick={handleRetrySentinel}
+              >
+                <Sparkles size={14} aria-hidden="true" />
+                <span>Retry Awaken</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                data-testid="hud-awaken-toggle"
+                className={`jv-vis-pill ${showSentinel || awakening ? 'jv-on' : 'jv-ghost'}`}
+                onClick={() => {
+                  if (showSentinel || awakening) {
+                    setAwakenPending(false);
+                    update({ visualMode: 'orb' });
+                  } else if (sentinelLoad.ready) {
+                    update({ visualMode: 'sentinel' });
+                  } else {
+                    setSentinelTimedOut(false);
+                    setAwakenPending(true);
+                  }
+                }}
+                aria-pressed={showSentinel || awakening}
+                title="Toggle between Orb Mode (Standby) and Sentinel 3D Awaken Mode"
+              >
+                <Sparkles size={14} aria-hidden="true" />
+                <span>{showSentinel ? 'Orb Mode' : awakening ? 'Cancel' : 'Awaken 3D'}</span>
+              </button>
+            )}
           </div>
 
           <p className="jv-live" aria-live="polite">

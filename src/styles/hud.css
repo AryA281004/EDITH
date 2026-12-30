@@ -45,6 +45,31 @@
   pointer-events: none;
 }
 
+.jv-awaken-ring {
+  position: absolute;
+  inset: -6px;
+  width: calc(100% + 12px);
+  height: calc(100% + 12px);
+  transform: rotate(-90deg);
+  pointer-events: none;
+  z-index: 4;
+  filter: drop-shadow(0 0 8px rgba(255, 80, 40, 0.72));
+}
+
+.jv-awaken-ring-track {
+  fill: none;
+  stroke: rgba(255, 100, 60, 0.16);
+  stroke-width: 2;
+}
+
+.jv-awaken-ring-arc {
+  fill: none;
+  stroke: #ffb52e;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 0.24s ease-out;
+}
+
 .jv-awaken .jv-grid {
   opacity: 0.25;
 }
@@ -56,17 +81,15 @@
   backdrop-filter: blur(8px);
 }
 
+.jv-awaken .jv-core,
 .jv-awaken .jv-rings,
 .jv-awaken .jv-canvas {
-  opacity: 0;
   pointer-events: none;
-  transition: opacity 0.25s ease;
 }
 
 .jv-orb-mode .jv-rings,
 .jv-orb-mode .jv-canvas {
   opacity: 1;
-  transition: opacity 0.25s ease;
 }
 
 /* Header */

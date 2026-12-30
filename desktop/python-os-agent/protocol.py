@@ -228,6 +228,7 @@ CLIENT_ERROR_CODES: frozenset[str] = frozenset(
         "read_only_field",
         "element_disabled",
         "background_focus",
+        "acting_lock_busy",
         "secure_field",
         "type_not_delivered",
         "type_too_long",

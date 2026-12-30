@@ -1,0 +1,30 @@
+E.D.I.T.H. Sentinel Holographic Head — Third-Party Notices & Attributions
+=======================================================================
+
+1. Sentinel Shaders, Bust Smoothing & Visual Design
+   Adapted from OpenUltron (https://github.com/codeWithNitish01/OpenUltron)
+   Source file: frontend/public/sentinel/index.html
+   Copyright (c) OpenUltron contributors
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at:
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Modifications for E.D.I.T.H.:
+   - Self-hosted Three.js and LeePerrySmith.glb locally (no CDN requests).
+   - Added same-origin { state, level } postMessage audio reactivity (listening mic level + speaking voice level).
+   - Added page visibility pause/resume, explicit GPU resource disposal, and graceful WebGL context-loss recovery.
+   - Tuned contour particle count around ~90,000 points.
+   - Added clean disposal API on window.Sentinel.dispose().
+
+2. 3D Head Scan Model (models/LeePerrySmith.glb)
+   "Infinite, 3D Head Scan" by Lee Perry-Smith
+   Source: www.triplegangers.com / ir-ltd.net (as distributed with Three.js examples)
+   Licensed under Creative Commons Attribution 3.0 Unported (CC BY 3.0):
+       https://creativecommons.org/licenses/by/3.0/
+   Modified procedurally at runtime to smooth facial features (eyes, nose, mouth, ears)
+   and extend neck/shoulders into a featureless bust.
+
+3. Three.js (vendor/three/)
+   Copyright (c) 2010-2026 Three.js authors
+   Licensed under the MIT License (see vendor/three/LICENSE).

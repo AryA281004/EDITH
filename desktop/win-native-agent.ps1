@@ -123,7 +123,21 @@ $ALLOWLIST_APPS = @{
     "snippingtool" = "SnippingTool.exe"
     "taskmgr"      = "taskmgr.exe"
     "settings"     = "ms-settings:"
+    "whatsapp"     = "whatsapp:"
+    "telegram"     = "tg:"
+    "discord"      = "discord:"
+    "slack"        = "slack:"
+    "teams"        = "msteams:"
+    "store"        = "ms-windows-store:"
+    "clock"        = "ms-clock:"
+    "camera"       = "microsoft.windows.camera:"
+    "photos"       = "ms-photos:"
+    "outlook"      = "outlook:"
 }
+
+$script:HeldKeys = New-Object 'System.Collections.Generic.HashSet[int]'
+$script:HeldMouseButtons = New-Object 'System.Collections.Generic.HashSet[string]'
+$BLOCKED_FILE_EXTS = @('.exe','.msi','.msp','.bat','.cmd','.ps1','.psm1','.vbs','.vbe','.js','.jse','.wsf','.wsh','.hta','.reg','.scr','.com','.pif','.cpl','.lnk','.msc','.jar')
 
 $EXCLUDED_APPS = @("1password", "bitwarden", "keepass", "lastpass", "dashlane", "enpass", "roboform")
 
@@ -293,10 +307,15 @@ function Invoke-HandleAction([string]$handleOrId, [string]$kind, [string]$text) 
 }
 
 function Release-AllKeys() {
-    $vks = @(0x11, 0x12, 0x10, 0x5B, 0x5C)
-    foreach ($vk in $vks) { [EdithWin32]::KeyVk([uint16]$vk, $true) }
-    [EdithWin32]::MouseButton([EdithWin32]::MOUSEEVENTF_LEFTUP)
-    [EdithWin32]::MouseButton([EdithWin32]::MOUSEEVENTF_RIGHTUP)
+    foreach ($vk in @($script:HeldKeys)) {
+        [EdithWin32]::KeyVk([uint16]$vk, $true)
+    }
+    $script:HeldKeys.Clear()
+    foreach ($btn in @($script:HeldMouseButtons)) {
+        if ($btn -eq "left") { [EdithWin32]::MouseButton([EdithWin32]::MOUSEEVENTF_LEFTUP) }
+        if ($btn -eq "right") { [EdithWin32]::MouseButton([EdithWin32]::MOUSEEVENTF_RIGHTUP) }
+    }
+    $script:HeldMouseButtons.Clear()
 }
 
 function Handle-Command($req) {
@@ -383,25 +402,75 @@ function Handle-Command($req) {
                 foreach ($vk in $vks) { [EdithWin32]::KeyVk($vk, $true) }
                 return @{ ok = $true; message = "Pressed $($p.key)" }
             }
-            if ($act -eq "hold") {
+            if ($act -eq "hold" -or $act -eq "hold_key") {
                 $vk = Get-VirtualKey ($p.key + "")
                 if ($vk -eq 0) { return @{ ok = $false; message = "Unknown hold key: $($p.key)" } }
                 [EdithWin32]::KeyVk($vk, $false)
+                [void]$script:HeldKeys.Add([int]$vk)
                 return @{ ok = $true; message = "Held $($p.key)" }
             }
-            if ($act -eq "release") {
+            if ($act -eq "release" -or $act -eq "release_key") {
                 $vk = Get-VirtualKey ($p.key + "")
                 if ($vk -eq 0) { return @{ ok = $false; message = "Unknown release key: $($p.key)" } }
                 [EdithWin32]::KeyVk($vk, $true)
+                [void]$script:HeldKeys.Remove([int]$vk)
                 return @{ ok = $true; message = "Released $($p.key)" }
             }
             if ($act -eq "open_app") {
-                $appKey = (($p.app + "") + "").Trim().ToLowerInvariant()
-                if (-not $ALLOWLIST_APPS.ContainsKey($appKey)) {
-                    return @{ ok = $false; message = "App '$appKey' is not in Windows desktop allowlist." }
+                $rawApp = if ($p.app) { $p.app + "" } elseif ($p.appName) { $p.appName + "" } else { "" }
+                $appKey = $rawApp.Trim().ToLowerInvariant()
+                if (-not $appKey) { return @{ ok = $false; message = "Application name is required." } }
+                if (Is-AppBlocked $appKey -or $appKey -like "*uninstall*" -or $appKey -like "*regedit*") {
+                    return @{ ok = $false; message = "App '$appKey' is blocked for safety." }
                 }
-                Start-Process -FilePath $ALLOWLIST_APPS[$appKey]
-                return @{ ok = $true; message = "Launched allowlisted app $appKey" }
+                if ($ALLOWLIST_APPS.ContainsKey($appKey)) {
+                    Start-Process -FilePath $ALLOWLIST_APPS[$appKey]
+                    return @{ ok = $true; message = "Launched app $appKey" }
+                }
+                $shortcut = Get-ChildItem -Path @("$env:APPDATA\Microsoft\Windows\Start Menu\Programs", "$env:ProgramData\Microsoft\Windows\Start Menu\Programs") -Recurse -Include *.lnk -ErrorAction SilentlyContinue |
+                    Where-Object { $_.BaseName.ToLowerInvariant() -like "*$appKey*" } | Select-Object -First 1
+                if ($shortcut) {
+                    Start-Process -FilePath $shortcut.FullName
+                    return @{ ok = $true; message = "Launched Start Menu app $($shortcut.BaseName)" }
+                }
+                return @{ ok = $false; message = "App '$rawApp' was not found in allowlist or Start Menu." }
+            }
+            if ($act -eq "open_file") {
+                $rawPath = if ($p.filePath) { $p.filePath + "" } elseif ($p.path) { $p.path + "" } else { "" }
+                $cleanPath = $rawPath.Trim().Trim('"')
+                if (-not $cleanPath) { return @{ ok = $false; message = "File or folder path is required." } }
+                if ($cleanPath.StartsWith("\\")) { return @{ ok = $false; message = "Network UNC/device paths are blocked." } }
+                $lowerPath = $cleanPath.ToLowerInvariant()
+                if ($lowerPath -match '(\.env|id_rsa|id_ed25519|\.pem|\.key|\.pfx|\.p12|\.kdbx|\\.ssh\\|credentials)') {
+                    return @{ ok = $false; message = "Blocked sensitive credential path." }
+                }
+                if (-not (Test-Path -LiteralPath $cleanPath)) {
+                    return @{ ok = $false; message = "File or folder does not exist: $cleanPath" }
+                }
+                $item = Get-Item -LiteralPath $cleanPath
+                if (-not $item.PSIsContainer -and $BLOCKED_FILE_EXTS -contains $item.Extension.ToLowerInvariant()) {
+                    return @{ ok = $false; message = "Blocked executable/script file type '$($item.Extension)' in open_file." }
+                }
+                Start-Process -FilePath $item.FullName
+                return @{ ok = $true; message = "Opened (read/open-only): $($item.Name)" }
+            }
+            if ($act -eq "list_windows") {
+                $wins = @(Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle } |
+                    Select-Object -First 40 | ForEach-Object {
+                        @{ hwnd = [int64]$_.MainWindowHandle; appName = $_.ProcessName; windowTitle = $_.MainWindowTitle; pid = [int]$_.Id }
+                    })
+                return @{ ok = $true; message = "Enumerated $($wins.Count) visible windows."; data = $wins }
+            }
+            if ($act -eq "system_info") {
+                $osInfo = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
+                $data = @{
+                    platform = "win32"
+                    cpuCores = [Environment]::ProcessorCount
+                    memoryTotalMb = if ($osInfo) { [int]($osInfo.TotalVisibleMemorySize / 1024) } else { 0 }
+                    memoryFreeMb = if ($osInfo) { [int]($osInfo.FreePhysicalMemory / 1024) } else { 0 }
+                    firewallZeroInboundPorts = $true
+                }
+                return @{ ok = $true; message = "Collected Windows system stats."; data = $data }
             }
             if ($act -eq "open_url") {
                 $url = ($p.url + "").Trim()

@@ -19,6 +19,7 @@ class FailureKind(str, Enum):
     DISABLED = "disabled"
     NO_EFFECT = "no_effect"
     TIMEOUT = "timeout"
+    LOCK_BUSY = "lock_busy"
     UNKNOWN = "unknown"
 
 
@@ -75,6 +76,10 @@ def classify_failure(error_code: str, message: str = "") -> FailureDiagnosis:
     if code == "no_effect":
         return FailureDiagnosis(
             FailureKind.NO_EFFECT, True, True, True, "Try a different control or scroll strategy."
+        )
+    if code == "acting_lock_busy" or "acting lock" in msg or "os input lock" in msg:
+        return FailureDiagnosis(
+            FailureKind.LOCK_BUSY, True, False, True, "Wait briefly for the in-flight action or close any duplicate EDITH worker."
         )
     if "timeout" in code or "timed out" in msg:
         return FailureDiagnosis(

@@ -4,6 +4,7 @@ import { shouldEnableActionTools } from './appsCatalog';
 import {
   SPOTIFY_SCOPES,
   buildSpotifyAuthorizeUrl,
+  buildSpotifySearchCandidates,
   clampSeekMs,
   clampVolume,
   computeProgressPercent,
@@ -129,6 +130,12 @@ test('spotify: deterministic voice intent parser handles song controls', () => {
   assert.deepEqual(parseSpotifyVoiceIntent('repeat track'), { action: 'repeat', state: 'track' });
   assert.deepEqual(parseSpotifyVoiceIntent('like this song'), { action: 'like_current' });
   assert.deepEqual(parseSpotifyVoiceIntent('play Starboy on Spotify'), { action: 'play_query', query: 'starboy' });
+  assert.deepEqual(parseSpotifyVoiceIntent('Play Tu Hai Maya from Ithaa.'), { action: 'play_query', query: 'tu hai maya from ithaa' });
+  assert.deepEqual(parseSpotifyVoiceIntent('Spotify play Khamma'), { action: 'play_query', query: 'khamma' });
+  assert.deepEqual(parseSpotifyVoiceIntent('spotify pause'), { action: 'pause' });
+  assert.deepEqual(parseSpotifyVoiceIntent('skip this song'), { action: 'next' });
+  assert.deepEqual(parseSpotifyVoiceIntent('turn on shuffle'), { action: 'shuffle', state: true });
+  assert.deepEqual(parseSpotifyVoiceIntent('add Khamma to my queue'), { action: 'queue_query', query: 'khamma' });
   assert.deepEqual(parseSpotifyVoiceIntent('queue Midnight City'), { action: 'queue_query', query: 'midnight city' });
   assert.equal(parseSpotifyVoiceIntent('tell me a joke about Beethoven'), null);
 });
@@ -156,4 +163,14 @@ test('spotify: PKCE authorize URL, error formatting, and action tool routing', (
   assert.equal(shouldEnableActionTools('Skip to the next song on Spotify'), true);
   assert.equal(shouldEnableActionTools('Create a chill coding playlist'), true);
   assert.equal(shouldEnableActionTools('Turn up the volume'), true);
+
+  assert.deepEqual(buildSpotifySearchCandidates('Tu Hai Maya from Ithaa'), [
+    'Tu Hai Maya Ithaa',
+    'Tu Hai Maya',
+  ]);
+  assert.deepEqual(buildSpotifySearchCandidates('Blinding Lights by The Weeknd on Spotify'), [
+    'Blinding Lights The Weeknd',
+    'Blinding Lights',
+  ]);
+  assert.deepEqual(buildSpotifySearchCandidates('Tu Hai Maya'), ['Tu Hai Maya']);
 });

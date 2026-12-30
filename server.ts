@@ -609,7 +609,7 @@ async function startServer() {
     let firstTokenMs = 0;
 
     const spotifyCtx = getSpotifyCtxFromReq(req);
-    const instantSpotify = isHudFast ? parseSpotifyVoiceIntent(redaction.redacted) : null;
+    const instantSpotify = !imageBase64 ? parseSpotifyVoiceIntent(redaction.redacted) : null;
     if (instantSpotify) {
       try {
         const spStatus = await getSpotifyStatus(spotifyCtx);
@@ -2796,6 +2796,7 @@ async function startServer() {
 
   // ------------------------------------------------------------------ Vite / Static Serving
   if (process.env.NODE_ENV !== 'production') {
+    app.use('/sentinel-head', express.static(path.resolve(process.cwd(), 'public', 'sentinel-head')));
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -2844,6 +2845,35 @@ async function startServer() {
         customAppsSummary,
         includeLegacyComputerTools: false,
       });
+    },
+    handleDirectSpotify: async (text, req, callMeArg) => {
+      const intent = parseSpotifyVoiceIntent(text);
+      if (!intent) return { handled: false };
+      const liveCookies = parseCookieHeader(req.headers.cookie);
+      const spotifyCtx: SpotifyAuthContext = { sessionId: liveCookies[SPOTIFY_SESSION_COOKIE] };
+      const spStatus = await getSpotifyStatus(spotifyCtx);
+      if (!spStatus.connected) return { handled: false };
+      try {
+        const spOut = await executeSpotifyVoiceIntent(intent, spotifyCtx, callMeArg);
+        recordAction('hud', spOut.toolName, { intent, direct: true }, spOut.reply);
+        return {
+          handled: true,
+          toolName: spOut.toolName,
+          reply: spOut.reply,
+          ok: true,
+          isOpenQuery: intent.action === 'play_query' || intent.action === 'queue_query',
+        };
+      } catch (err) {
+        const errMsg = (err as Error)?.message || 'Spotify command failed.';
+        recordAction('hud', 'spotify_control', { intent, direct: true }, errMsg);
+        return {
+          handled: true,
+          toolName: 'spotify_control',
+          reply: errMsg,
+          ok: false,
+          isOpenQuery: intent.action === 'play_query' || intent.action === 'queue_query',
+        };
+      }
     },
   });
 
@@ -3211,8 +3241,41 @@ async function startServer() {
             video: { data: msg.data, mimeType: msg.mimeType || 'image/jpeg' },
           });
         } else if (msg.type === 'text' && msg.text) {
+          const textCmd = msg.text.trim();
+          const directIntent = parseSpotifyVoiceIntent(textCmd);
+          if (directIntent) {
+            const liveCookies = parseCookieHeader(req.headers.cookie);
+            const spotifyCtx: SpotifyAuthContext = { sessionId: liveCookies[SPOTIFY_SESSION_COOKIE] };
+            void (async () => {
+              try {
+                const spStatus = await getSpotifyStatus(spotifyCtx);
+                if (spStatus.connected) {
+                  safeSend({ type: 'tool', name: 'spotify_control', phase: 'start' });
+                  const spOut = await executeSpotifyVoiceIntent(directIntent, spotifyCtx, callMe);
+                  recordAction('hud', spOut.toolName, { intent: directIntent, direct: true }, spOut.reply);
+                  safeSend({ type: 'tool', name: spOut.toolName, phase: 'end', result: spOut.reply });
+                  safeSend({ type: 'output_transcript', text: spOut.reply });
+                  safeSend({ type: 'turn_complete' });
+                  return;
+                }
+              } catch (err) {
+                const errMsg = (err as Error)?.message || 'Spotify command failed.';
+                safeSend({ type: 'tool', name: 'spotify_control', phase: 'end', result: errMsg });
+                safeSend({ type: 'output_transcript', text: errMsg });
+                safeSend({ type: 'turn_complete' });
+                return;
+              }
+              if (!closed && session) {
+                session.sendClientContent({
+                  turns: [{ role: 'user', parts: [{ text: textCmd }] }],
+                  turnComplete: true,
+                });
+              }
+            })();
+            return;
+          }
           session.sendClientContent({
-            turns: [{ role: 'user', parts: [{ text: msg.text }] }],
+            turns: [{ role: 'user', parts: [{ text: textCmd }] }],
             turnComplete: true,
           });
         }
