@@ -12,7 +12,6 @@ from .say_turn import asks_to_confirm, confirm_ask, is_question, narration
 from .setting_value import row_hint, toggle_mismatch
 from .start_launch import StartLaunch, is_return, is_start_key, planned, planned_in_open_search, typed_name
 from .stream_guard import Delta, StreamGuard
-from .loop import ExecutionLoop, LoopResult, PlannerReply, StageTiming
 from .table_proof import extract_urls, query_matches_url, risky_task, search_proved
 from .win_app_proofs import (
     admits_failure,
@@ -25,6 +24,16 @@ from .win_app_proofs import (
     whatsapp_dm_vs_group_guard,
 )
 from .win_compat import canonical_app, is_dangerous_global_shortcut, names_app, open_address, same_app
+
+_LAZY_LOOP = frozenset({"ExecutionLoop", "LoopResult", "PlannerReply", "StageTiming"})
+
+
+def __getattr__(name: str):
+    if name in _LAZY_LOOP:
+        from . import loop as _loop
+
+        return getattr(_loop, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 __all__ = [
     "latest_words",

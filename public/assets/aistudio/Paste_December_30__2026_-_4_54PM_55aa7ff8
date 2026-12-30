@@ -1,0 +1,367 @@
+[E.D.I.T.H. python_win32_uia] Traceback (most recent call last):
+[E.D.I.T.H. python_win32_uia] File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\agent.py", line 17, in <module>
+    from win32_os import ENGINE_NAME, WindowsOsEngine as OsEngine
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\win32_os.py", line 19, in <module>
+    from safety.gate import SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\__init__.py", line 7, in <module>
+    from .gate import GateDecision, SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py", line 23, in <module>
+    from brain.mail_subject import kept_subject
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\__init__.py", line 15, in <module>
+    from .loop import ExecutionLoop, LoopResult, PlannerReply, StageTiming
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\loop.py", line 35, in <module>
+    from safety.gate import GateDecision, SafetyGate
+ImportError: cannot import name 'GateDecision' from partially initialized module 'safety.gate' (most likely due to a circular import) (G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py)
+[32312:1230/165305.415:ERROR:dxgi_duplicator_controller.cc(515)] Failed to capture 1 frames within 500 milliseconds.
+[32312:1230/165305.457:ERROR:screen_capturer_win_directx.cc(156)] DxgiDuplicatorController failed to capture desktop, error code Duplication failed
+[E.D.I.T.H. python_win32_uia] Traceback (most recent call last):
+[E.D.I.T.H. python_win32_uia] File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\agent.py", line 17, in <module>
+    from win32_os import ENGINE_NAME, WindowsOsEngine as OsEngine
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\win32_os.py", line 19, in <module>
+    from safety.gate import SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\__init__.py", line 7, in <module>
+    from .gate import GateDecision, SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py", line 23, in <module>
+    from brain.mail_subject import kept_subject
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\__init__.py", line 15, in <module>
+    from .loop import ExecutionLoop, LoopResult, PlannerReply, StageTiming
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\loop.py", line 35, in <module>
+    from safety.gate import GateDecision, SafetyGate
+ImportError: cannot import name 'GateDecision' from partially initialized module 'safety.gate' (most likely due to a circular import) (G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py)
+[32312:1230/165308.722:ERROR:dxgi_duplicator_controller.cc(515)] Failed to capture 1 frames within 500 milliseconds.
+[32312:1230/165308.760:ERROR:screen_capturer_win_directx.cc(156)] DxgiDuplicatorController failed to capture desktop, error code Duplication failed
+[E.D.I.T.H. python_win32_uia] Traceback (most recent call last):
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\agent.py", line 17, in <module>
+    from win32_os import ENGINE_NAME, WindowsOsEngine as OsEngine
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\win32_os.py", line 19, in <module>
+    from safety.gate import SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\__init__.py", line 7, in <module>
+    from .gate import GateDecision, SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py", line 23, in <module>
+    from brain.mail_subject import kept_subject
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\__init__.py", line 15, in <module>
+    from .loop import ExecutionLoop, LoopResult, PlannerReply, StageTiming
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\loop.py", line 35, in <module>
+    from safety.gate import GateDecision, SafetyGate
+ImportError: cannot import name 'GateDecision' from partially initialized module 'safety.gate' (most likely due to a circular import) (G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py)
+[32312:1230/165312.079:ERROR:dxgi_duplicator_controller.cc(515)] Failed to capture 1 frames within 500 milliseconds.
+[32312:1230/165312.117:ERROR:screen_capturer_win_directx.cc(156)] DxgiDuplicatorController failed to capture desktop, error code Duplication failed
+[E.D.I.T.H. python_win32_uia] Traceback (most recent call last):
+[E.D.I.T.H. python_win32_uia] File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\agent.py", line 17, in <module>
+    from win32_os import ENGINE_NAME, WindowsOsEngine as OsEngine
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\win32_os.py", line 19, in <module>
+    from safety.gate import SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\__init__.py", line 7, in <module>
+    from .gate import GateDecision, SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py", line 23, in <module>
+    from brain.mail_subject import kept_subject
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\__init__.py", line 15, in <module>
+    from .loop import ExecutionLoop, LoopResult, PlannerReply, StageTiming
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\loop.py", line 35, in <module>
+    from safety.gate import GateDecision, SafetyGate
+ImportError: cannot import name 'GateDecision' from partially initialized module 'safety.gate' (most likely due to a circular import) (G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py)
+[32312:1230/165315.333:ERROR:dxgi_duplicator_controller.cc(515)] Failed to capture 1 frames within 500 milliseconds.
+[32312:1230/165315.369:ERROR:screen_capturer_win_directx.cc(156)] DxgiDuplicatorController failed to capture desktop, error code Duplication failed
+[E.D.I.T.H. python_win32_uia] Traceback (most recent call last):
+[E.D.I.T.H. python_win32_uia] File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\agent.py", line 17, in <module>
+    from win32_os import ENGINE_NAME, WindowsOsEngine as OsEngine
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\win32_os.py", line 19, in <module>
+    from safety.gate import SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\__init__.py", line 7, in <module>
+    from .gate import GateDecision, SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py", line 23, in <module>
+    from brain.mail_subject import kept_subject
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\__init__.py", line 15, in <module>
+    from .loop import ExecutionLoop, LoopResult, PlannerReply, StageTiming
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\loop.py", line 35, in <module>
+    from safety.gate import GateDecision, SafetyGate
+ImportError: cannot import name 'GateDecision' from partially initialized module 'safety.gate' (most likely due to a circular import) (G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py)
+[32312:1230/165318.577:ERROR:dxgi_duplicator_controller.cc(515)] Failed to capture 1 frames within 500 milliseconds.
+[32312:1230/165318.612:ERROR:screen_capturer_win_directx.cc(156)] DxgiDuplicatorController failed to capture desktop, error code Duplication failed
+[E.D.I.T.H. python_win32_uia] Traceback (most recent call last):
+[E.D.I.T.H. python_win32_uia] File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\agent.py", line 17, in <module>
+    from win32_os import ENGINE_NAME, WindowsOsEngine as OsEngine
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\win32_os.py", line 19, in <module>
+    from safety.gate import SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\__init__.py", line 7, in <module>
+    from .gate import GateDecision, SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py", line 23, in <module>
+    from brain.mail_subject import kept_subject
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\__init__.py", line 15, in <module>
+    from .loop import ExecutionLoop, LoopResult, PlannerReply, StageTiming
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\loop.py", line 35, in <module>
+    from safety.gate import GateDecision, SafetyGate
+ImportError: cannot import name 'GateDecision' from partially initialized module 'safety.gate' (most likely due to a circular import) (G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py)
+[32312:1230/165321.863:ERROR:dxgi_duplicator_controller.cc(515)] Failed to capture 1 frames within 500 milliseconds.
+[32312:1230/165321.899:ERROR:screen_capturer_win_directx.cc(156)] DxgiDuplicatorController failed to capture desktop, error code Duplication failed
+[E.D.I.T.H. python_win32_uia] Traceback (most recent call last):
+[E.D.I.T.H. python_win32_uia] File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\agent.py", line 17, in <module>
+    from win32_os import ENGINE_NAME, WindowsOsEngine as OsEngine
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\win32_os.py", line 19, in <module>
+    from safety.gate import SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\__init__.py", line 7, in <module>
+    from .gate import GateDecision, SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py", line 23, in <module>
+    from brain.mail_subject import kept_subject
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\__init__.py", line 15, in <module>
+    from .loop import ExecutionLoop, LoopResult, PlannerReply, StageTiming
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\loop.py", line 35, in <module>
+    from safety.gate import GateDecision, SafetyGate
+ImportError: cannot import name 'GateDecision' from partially initialized module 'safety.gate' (most likely due to a circular import) (G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py)
+[32312:1230/165325.140:ERROR:dxgi_duplicator_controller.cc(515)] Failed to capture 1 frames within 500 milliseconds.
+[32312:1230/165325.177:ERROR:screen_capturer_win_directx.cc(156)] DxgiDuplicatorController failed to capture desktop, error code Duplication failed
+[E.D.I.T.H. python_win32_uia] Traceback (most recent call last):
+[E.D.I.T.H. python_win32_uia] File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\agent.py", line 17, in <module>
+    from win32_os import ENGINE_NAME, WindowsOsEngine as OsEngine
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\win32_os.py", line 19, in <module>
+    from safety.gate import SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\__init__.py", line 7, in <module>
+    from .gate import GateDecision, SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py", line 23, in <module>
+    from brain.mail_subject import kept_subject
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\__init__.py", line 15, in <module>
+    from .loop import ExecutionLoop, LoopResult, PlannerReply, StageTiming
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\loop.py", line 35, in <module>
+    from safety.gate import GateDecision, SafetyGate
+ImportError: cannot import name 'GateDecision' from partially initialized module 'safety.gate' (most likely due to a circular import) (G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py)
+[32312:1230/165328.408:ERROR:dxgi_duplicator_controller.cc(515)] Failed to capture 1 frames within 500 milliseconds.
+[32312:1230/165328.440:ERROR:screen_capturer_win_directx.cc(156)] DxgiDuplicatorController failed to capture desktop, error code Duplication failed
+[E.D.I.T.H. python_win32_uia] Traceback (most recent call last):
+[E.D.I.T.H. python_win32_uia] File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\agent.py", line 17, in <module>
+    from win32_os import ENGINE_NAME, WindowsOsEngine as OsEngine
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\win32_os.py", line 19, in <module>
+    from safety.gate import SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\__init__.py", line 7, in <module>
+    from .gate import GateDecision, SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py", line 23, in <module>
+    from brain.mail_subject import kept_subject
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\__init__.py", line 15, in <module>
+    from .loop import ExecutionLoop, LoopResult, PlannerReply, StageTiming
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\loop.py", line 35, in <module>
+    from safety.gate import GateDecision, SafetyGate
+ImportError: cannot import name 'GateDecision' from partially initialized module 'safety.gate' (most likely due to a circular import) (G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py)
+[32312:1230/165331.683:ERROR:dxgi_duplicator_controller.cc(515)] Failed to capture 1 frames within 500 milliseconds.
+[32312:1230/165331.722:ERROR:screen_capturer_win_directx.cc(156)] DxgiDuplicatorController failed to capture desktop, error code Duplication failed
+[E.D.I.T.H. python_win32_uia] Traceback (most recent call last):
+[E.D.I.T.H. python_win32_uia] File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\agent.py", line 17, in <module>
+    from win32_os import ENGINE_NAME, WindowsOsEngine as OsEngine
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\win32_os.py", line 19, in <module>
+    from safety.gate import SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\__init__.py", line 7, in <module>
+    from .gate import GateDecision, SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py", line 23, in <module>
+    from brain.mail_subject import kept_subject
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\__init__.py", line 15, in <module>
+    from .loop import ExecutionLoop, LoopResult, PlannerReply, StageTiming
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\loop.py", line 35, in <module>
+    from safety.gate import GateDecision, SafetyGate
+ImportError: cannot import name 'GateDecision' from partially initialized module 'safety.gate' (most likely due to a circular import) (G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py)
+[32312:1230/165334.991:ERROR:dxgi_duplicator_controller.cc(515)] Failed to capture 1 frames within 500 milliseconds.
+[32312:1230/165335.028:ERROR:screen_capturer_win_directx.cc(156)] DxgiDuplicatorController failed to capture desktop, error code Duplication failed
+[E.D.I.T.H. python_win32_uia] Traceback (most recent call last):
+[E.D.I.T.H. python_win32_uia] File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\agent.py", line 17, in <module>
+    from win32_os import ENGINE_NAME, WindowsOsEngine as OsEngine
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\win32_os.py", line 19, in <module>
+    from safety.gate import SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\__init__.py", line 7, in <module>
+    from .gate import GateDecision, SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py", line 23, in <module>
+    from brain.mail_subject import kept_subject
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\__init__.py", line 15, in <module>
+    from .loop import ExecutionLoop, LoopResult, PlannerReply, StageTiming
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\loop.py", line 35, in <module>
+    from safety.gate import GateDecision, SafetyGate
+ImportError: cannot import name 'GateDecision' from partially initialized module 'safety.gate' (most likely due to a circular import) (G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py)
+[32312:1230/165338.271:ERROR:dxgi_duplicator_controller.cc(515)] Failed to capture 1 frames within 500 milliseconds.
+[32312:1230/165338.309:ERROR:screen_capturer_win_directx.cc(156)] DxgiDuplicatorController failed to capture desktop, error code Duplication failed
+[E.D.I.T.H. python_win32_uia] Traceback (most recent call last):
+[E.D.I.T.H. python_win32_uia] File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\agent.py", line 17, in <module>
+    from win32_os import ENGINE_NAME, WindowsOsEngine as OsEngine
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\win32_os.py", line 19, in <module>
+    from safety.gate import SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\__init__.py", line 7, in <module>
+    from .gate import GateDecision, SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py", line 23, in <module>
+    from brain.mail_subject import kept_subject
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\__init__.py", line 15, in <module>
+    from .loop import ExecutionLoop, LoopResult, PlannerReply, StageTiming
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\loop.py", line 35, in <module>
+    from safety.gate import GateDecision, SafetyGate
+ImportError: cannot import name 'GateDecision' from partially initialized module 'safety.gate' (most likely due to a circular import) (G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py)
+[32312:1230/165341.788:ERROR:dxgi_duplicator_controller.cc(515)] Failed to capture 1 frames within 500 milliseconds.
+[32312:1230/165341.828:ERROR:screen_capturer_win_directx.cc(156)] DxgiDuplicatorController failed to capture desktop, error code Duplication failed
+[E.D.I.T.H. python_win32_uia] Traceback (most recent call last):
+[E.D.I.T.H. python_win32_uia] File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\agent.py", line 17, in <module>
+    from win32_os import ENGINE_NAME, WindowsOsEngine as OsEngine
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\win32_os.py", line 19, in <module>
+    from safety.gate import SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\__init__.py", line 7, in <module>
+    from .gate import GateDecision, SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py", line 23, in <module>
+    from brain.mail_subject import kept_subject
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\__init__.py", line 15, in <module>
+    from .loop import ExecutionLoop, LoopResult, PlannerReply, StageTiming
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\loop.py", line 35, in <module>
+    from safety.gate import GateDecision, SafetyGate
+ImportError: cannot import name 'GateDecision' from partially initialized module 'safety.gate' (most likely due to a circular import) (G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py)
+[32312:1230/165345.262:ERROR:dxgi_duplicator_controller.cc(515)] Failed to capture 1 frames within 500 milliseconds.
+[32312:1230/165345.301:ERROR:screen_capturer_win_directx.cc(156)] DxgiDuplicatorController failed to capture desktop, error code Duplication failed
+[E.D.I.T.H. python_win32_uia] Traceback (most recent call last):
+[E.D.I.T.H. python_win32_uia] File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\agent.py", line 17, in <module>
+    from win32_os import ENGINE_NAME, WindowsOsEngine as OsEngine
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\win32_os.py", line 19, in <module>
+    from safety.gate import SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\__init__.py", line 7, in <module>
+    from .gate import GateDecision, SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py", line 23, in <module>
+    from brain.mail_subject import kept_subject
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\__init__.py", line 15, in <module>
+    from .loop import ExecutionLoop, LoopResult, PlannerReply, StageTiming
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\loop.py", line 35, in <module>
+    from safety.gate import GateDecision, SafetyGate
+ImportError: cannot import name 'GateDecision' from partially initialized module 'safety.gate' (most likely due to a circular import) (G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py)
+[32312:1230/165348.588:ERROR:dxgi_duplicator_controller.cc(515)] Failed to capture 1 frames within 500 milliseconds.
+[32312:1230/165348.620:ERROR:screen_capturer_win_directx.cc(156)] DxgiDuplicatorController failed to capture desktop, error code Duplication failed
+[E.D.I.T.H. python_win32_uia] Traceback (most recent call last):
+[E.D.I.T.H. python_win32_uia] File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\agent.py", line 17, in <module>
+    from win32_os import ENGINE_NAME, WindowsOsEngine as OsEngine
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\win32_os.py", line 19, in <module>
+    from safety.gate import SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\__init__.py", line 7, in <module>
+    from .gate import GateDecision, SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py", line 23, in <module>
+    from brain.mail_subject import kept_subject
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\__init__.py", line 15, in <module>
+    from .loop import ExecutionLoop, LoopResult, PlannerReply, StageTiming
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\loop.py", line 35, in <module>
+    from safety.gate import GateDecision, SafetyGate
+[E.D.I.T.H. python_win32_uia] ImportError: cannot import name 'GateDecision' from partially initialized module 'safety.gate' (most likely due to a circular import) (G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py)
+[32312:1230/165351.837:ERROR:dxgi_duplicator_controller.cc(515)] Failed to capture 1 frames within 500 milliseconds.
+[32312:1230/165351.872:ERROR:screen_capturer_win_directx.cc(156)] DxgiDuplicatorController failed to capture desktop, error code Duplication failed
+[E.D.I.T.H. python_win32_uia] Traceback (most recent call last):
+[E.D.I.T.H. python_win32_uia] File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\agent.py", line 17, in <module>
+    from win32_os import ENGINE_NAME, WindowsOsEngine as OsEngine
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\win32_os.py", line 19, in <module>
+    from safety.gate import SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\__init__.py", line 7, in <module>
+    from .gate import GateDecision, SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py", line 23, in <module>
+    from brain.mail_subject import kept_subject
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\__init__.py", line 15, in <module>
+    from .loop import ExecutionLoop, LoopResult, PlannerReply, StageTiming
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\loop.py", line 35, in <module>
+    from safety.gate import GateDecision, SafetyGate
+ImportError: cannot import name 'GateDecision' from partially initialized module 'safety.gate' (most likely due to a circular import) (G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py)
+[32312:1230/165355.086:ERROR:dxgi_duplicator_controller.cc(515)] Failed to capture 1 frames within 500 milliseconds.
+[32312:1230/165355.117:ERROR:screen_capturer_win_directx.cc(156)] DxgiDuplicatorController failed to capture desktop, error code Duplication failed
+[E.D.I.T.H. python_win32_uia] Traceback (most recent call last):
+[E.D.I.T.H. python_win32_uia] File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\agent.py", line 17, in <module>
+    from win32_os import ENGINE_NAME, WindowsOsEngine as OsEngine
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\win32_os.py", line 19, in <module>
+    from safety.gate import SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\__init__.py", line 7, in <module>
+    from .gate import GateDecision, SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py", line 23, in <module>
+    from brain.mail_subject import kept_subject
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\__init__.py", line 15, in <module>
+    from .loop import ExecutionLoop, LoopResult, PlannerReply, StageTiming
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\loop.py", line 35, in <module>
+    from safety.gate import GateDecision, SafetyGate
+ImportError: cannot import name 'GateDecision' from partially initialized module 'safety.gate' (most likely due to a circular import) (G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py)
+[32312:1230/165358.346:ERROR:dxgi_duplicator_controller.cc(515)] Failed to capture 1 frames within 500 milliseconds.
+[32312:1230/165358.380:ERROR:screen_capturer_win_directx.cc(156)] DxgiDuplicatorController failed to capture desktop, error code Duplication failed
+[E.D.I.T.H. python_win32_uia] Traceback (most recent call last):
+[E.D.I.T.H. python_win32_uia] File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\agent.py", line 17, in <module>
+    from win32_os import ENGINE_NAME, WindowsOsEngine as OsEngine
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\win32_os.py", line 19, in <module>
+    from safety.gate import SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\__init__.py", line 7, in <module>
+    from .gate import GateDecision, SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py", line 23, in <module>
+    from brain.mail_subject import kept_subject
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\__init__.py", line 15, in <module>
+    from .loop import ExecutionLoop, LoopResult, PlannerReply, StageTiming
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\loop.py", line 35, in <module>
+    from safety.gate import GateDecision, SafetyGate
+ImportError: cannot import name 'GateDecision' from partially initialized module 'safety.gate' (most likely due to a circular import) (G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py)
+[32312:1230/165401.619:ERROR:dxgi_duplicator_controller.cc(515)] Failed to capture 1 frames within 500 milliseconds.
+[32312:1230/165401.657:ERROR:screen_capturer_win_directx.cc(156)] DxgiDuplicatorController failed to capture desktop, error code Duplication failed
+[E.D.I.T.H. python_win32_uia] Traceback (most recent call last):
+[E.D.I.T.H. python_win32_uia] File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\agent.py", line 17, in <module>
+    from win32_os import ENGINE_NAME, WindowsOsEngine as OsEngine
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\win32_os.py", line 19, in <module>
+    from safety.gate import SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\__init__.py", line 7, in <module>
+    from .gate import GateDecision, SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py", line 23, in <module>
+    from brain.mail_subject import kept_subject
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\__init__.py", line 15, in <module>
+    from .loop import ExecutionLoop, LoopResult, PlannerReply, StageTiming
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\loop.py", line 35, in <module>
+    from safety.gate import GateDecision, SafetyGate
+[E.D.I.T.H. python_win32_uia] ImportError: cannot import name 'GateDecision' from partially initialized module 'safety.gate' (most likely due to a circular import) (G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py)
+[32312:1230/165404.894:ERROR:dxgi_duplicator_controller.cc(515)] Failed to capture 1 frames within 500 milliseconds.
+[32312:1230/165404.927:ERROR:screen_capturer_win_directx.cc(156)] DxgiDuplicatorController failed to capture desktop, error code Duplication failed
+[E.D.I.T.H. python_win32_uia] Traceback (most recent call last):
+[E.D.I.T.H. python_win32_uia] File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\agent.py", line 17, in <module>
+    from win32_os import ENGINE_NAME, WindowsOsEngine as OsEngine
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\win32_os.py", line 19, in <module>
+    from safety.gate import SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\__init__.py", line 7, in <module>
+    from .gate import GateDecision, SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py", line 23, in <module>
+    from brain.mail_subject import kept_subject
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\__init__.py", line 15, in <module>
+    from .loop import ExecutionLoop, LoopResult, PlannerReply, StageTiming
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\loop.py", line 35, in <module>
+    from safety.gate import GateDecision, SafetyGate
+ImportError: cannot import name 'GateDecision' from partially initialized module 'safety.gate' (most likely due to a circular import) (G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py)
+[32312:1230/165408.163:ERROR:dxgi_duplicator_controller.cc(515)] Failed to capture 1 frames within 500 milliseconds.
+[32312:1230/165408.205:ERROR:screen_capturer_win_directx.cc(156)] DxgiDuplicatorController failed to capture desktop, error code Duplication failed
+[E.D.I.T.H. python_win32_uia] Traceback (most recent call last):
+[E.D.I.T.H. python_win32_uia] File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\agent.py", line 17, in <module>
+    from win32_os import ENGINE_NAME, WindowsOsEngine as OsEngine
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\win32_os.py", line 19, in <module>
+    from safety.gate import SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\__init__.py", line 7, in <module>
+    from .gate import GateDecision, SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py", line 23, in <module>
+    from brain.mail_subject import kept_subject
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\__init__.py", line 15, in <module>
+    from .loop import ExecutionLoop, LoopResult, PlannerReply, StageTiming
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\loop.py", line 35, in <module>
+    from safety.gate import GateDecision, SafetyGate
+ImportError: cannot import name 'GateDecision' from partially initialized module 'safety.gate' (most likely due to a circular import) (G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py)
+[32312:1230/165411.650:ERROR:dxgi_duplicator_controller.cc(515)] Failed to capture 1 frames within 500 milliseconds.
+[32312:1230/165411.697:ERROR:screen_capturer_win_directx.cc(156)] DxgiDuplicatorController failed to capture desktop, error code Duplication failed
+[E.D.I.T.H. python_win32_uia] Traceback (most recent call last):
+[E.D.I.T.H. python_win32_uia] File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\agent.py", line 17, in <module>
+    from win32_os import ENGINE_NAME, WindowsOsEngine as OsEngine
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\win32_os.py", line 19, in <module>
+    from safety.gate import SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\__init__.py", line 7, in <module>
+    from .gate import GateDecision, SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py", line 23, in <module>
+    from brain.mail_subject import kept_subject
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\__init__.py", line 15, in <module>
+    from .loop import ExecutionLoop, LoopResult, PlannerReply, StageTiming
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\loop.py", line 35, in <module>
+    from safety.gate import GateDecision, SafetyGate
+[E.D.I.T.H. python_win32_uia] ImportError: cannot import name 'GateDecision' from partially initialized module 'safety.gate' (most likely due to a circular import) (G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py)
+[32312:1230/165415.229:ERROR:dxgi_duplicator_controller.cc(515)] Failed to capture 1 frames within 500 milliseconds.
+[32312:1230/165415.274:ERROR:screen_capturer_win_directx.cc(156)] DxgiDuplicatorController failed to capture desktop, error code Duplication failed
+[E.D.I.T.H. python_win32_uia] Traceback (most recent call last):
+[E.D.I.T.H. python_win32_uia] File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\agent.py", line 17, in <module>
+    from win32_os import ENGINE_NAME, WindowsOsEngine as OsEngine
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\win32_os.py", line 19, in <module>
+    from safety.gate import SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\__init__.py", line 7, in <module>
+    from .gate import GateDecision, SafetyGate
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py", line 23, in <module>
+    from brain.mail_subject import kept_subject
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\__init__.py", line 15, in <module>
+    from .loop import ExecutionLoop, LoopResult, PlannerReply, StageTiming
+  File "G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\brain\loop.py", line 35, in <module>
+    from safety.gate import GateDecision, SafetyGate
+[E.D.I.T.H. python_win32_uia] ImportError: cannot import name 'GateDecision' from partially initialized module 'safety.gate' (most likely due to a circular import) (G:\MOST IMPORTANAT\EDITH\desktop\python-os-agent\safety\gate.py)
+[32312:1230/165418.695:ERROR:dxgi_duplicator_controller.cc(515)] Failed to capture 1 frames within 500

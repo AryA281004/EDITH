@@ -37,6 +37,9 @@ let tray = null;
 let serverChild = null;
 let nativeWorker = null;
 let nativeEngineKind = 'none';
+let nativeWorkerReady = false;
+let nativeWorkerFailures = 0;
+let nativeWorkerNextSpawnAt = 0;
 let wsClient = null;
 let heartbeatTimer = null;
 let overlayHideTimer = null;
@@ -217,6 +220,8 @@ function stopNativeWorker() {
 
 function startWindowsNativeWorker() {
   if (process.platform !== 'win32' || nativeWorker || shuttingDown) return;
+  if (Date.now() < nativeWorkerNextSpawnAt) return;
+  nativeWorkerReady = false;
 
   const pyScript = resolvePythonAgentScript();
   const pyExec = pyScript ? resolvePythonExecutable() : null;
@@ -261,6 +266,9 @@ function startWindowsNativeWorker() {
         const msg = JSON.parse(line);
         if (msg.ready && msg.engine) {
           nativeEngineKind = String(msg.engine);
+          nativeWorkerReady = true;
+          nativeWorkerFailures = 0;
+          nativeWorkerNextSpawnAt = 0;
           continue;
         }
         if (msg.event === 'emergency_stop') {
@@ -319,6 +327,13 @@ function startWindowsNativeWorker() {
 
   nativeWorker.on('exit', () => {
     nativeWorker = null;
+    if (!shuttingDown && !nativeWorkerReady) {
+      nativeWorkerFailures += 1;
+      const delays = [2000, 5000, 15000, 30000];
+      const waitMs = delays[Math.min(nativeWorkerFailures - 1, delays.length - 1)];
+      nativeWorkerNextSpawnAt = Date.now() + waitMs;
+    }
+    nativeWorkerReady = false;
     for (const [, p] of workerPending) {
       clearTimeout(p.timer);
       p.resolve({ ok: false, message: 'Windows native agent exited' });
