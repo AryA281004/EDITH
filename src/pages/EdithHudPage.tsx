@@ -1692,6 +1692,8 @@ export function EdithHudPage() {
   const showSentinel = (wantSentinel || awakenPending) && sentinelLoad.ready && !sentinelFailed;
   const showSentinelRef = useRef(showSentinel);
   showSentinelRef.current = showSentinel;
+  const awakeningRef = useRef(awakening);
+  awakeningRef.current = awakening;
 
   const handleSentinelProgress = useCallback((info: SentinelLoadInfo) => {
     setSentinelLoad(info);
@@ -1708,22 +1710,39 @@ export function EdithHudPage() {
 
   const handleRetrySentinel = useCallback(() => {
     setSentinelTimedOut(false);
-    setSentinelLoad({ stage: 'scripts', progress: 0.05, ready: false, error: null });
+    if (sentinelLoad.ready) {
+      setAwakenPending(false);
+      update({ visualMode: 'sentinel' });
+      return;
+    }
     setAwakenPending(true);
-    setSentinelReloadKey((k) => k + 1);
-  }, []);
+    if (sentinelLoad.error || sentinelLoad.progress <= 0.14) {
+      setSentinelLoad({ stage: 'scripts', progress: 0.05, ready: false, error: null });
+      setSentinelReloadKey((k) => k + 1);
+    }
+  }, [sentinelLoad.error, sentinelLoad.progress, sentinelLoad.ready, update]);
 
   const handleSentinelAnchors = useCallback((anchors: SentinelAnchors) => {
     anchorsRef.current = anchors;
   }, []);
 
+  // Hard 35s overall cap so Awaken never hangs forever on a broken GPU.
   useEffect(() => {
     if (!awakening) return;
-    const timer = window.setTimeout(() => {
+    const hardTimer = window.setTimeout(() => {
+      setSentinelTimedOut(true);
+    }, 35000);
+    return () => window.clearTimeout(hardTimer);
+  }, [awakening, sentinelReloadKey]);
+
+  // 15s stall timeout reset whenever loading stage/progress advances.
+  useEffect(() => {
+    if (!awakening) return;
+    const stallTimer = window.setTimeout(() => {
       setSentinelTimedOut(true);
     }, 15000);
-    return () => window.clearTimeout(timer);
-  }, [awakening, sentinelReloadKey]);
+    return () => window.clearTimeout(stallTimer);
+  }, [awakening, sentinelReloadKey, sentinelLoad.stage, sentinelLoad.progress]);
 
   // Smooth reversible transition driver (orb -> awaken: 1.2s, awaken -> orb: 0.9s; reduced motion: 0.26s fade)
   useEffect(() => {
@@ -1808,6 +1827,7 @@ export function EdithHudPage() {
     let lastPhase = '';
     let peakEnv = 0;
     let lastCssGlow = -1;
+    let lastOrbDraw = 0;
     let raf = 0;
 
     const rms = (a: AnalyserNode | null) => {
@@ -1862,6 +1882,10 @@ export function EdithHudPage() {
       if (!transitionRef.current.active && showSentinelRef.current) {
         return;
       }
+      if (awakeningRef.current && t - lastOrbDraw < 85) {
+        return;
+      }
+      lastOrbDraw = t;
 
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const size = canvas.clientWidth || 320;
@@ -2293,7 +2317,9 @@ export function EdithHudPage() {
               {awakening
                 ? `Awakening E.D.I.T.H. · ${Math.round(sentinelLoad.progress * 100)}%`
                 : sentinelFailed && (wantSentinel || awakenPending)
-                  ? 'Awaken timed out — staying on orb'
+                  ? sentinelLoad.error
+                    ? `Awaken failed: ${sentinelLoad.error}`
+                    : `Awaken timed out (${sentinelLoad.stage} · ${Math.round(sentinelLoad.progress * 100)}%)`
                   : statusText}
             </span>
           </div>

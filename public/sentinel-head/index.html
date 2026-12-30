@@ -582,7 +582,18 @@ async function buildContours() {
     bust.remove(contours);
     contours.geometry.dispose();
   }
-  const pick = samplerSet();
+  const ss = bustMeshes.map((m) => new MeshSurfaceSampler(m).build());
+  const singleSampler = ss.length === 1 ? ss[0] : null;
+  const pick = singleSampler ? null : (() => {
+    const area = ss.map((x) => x.distribution[x.distribution.length - 1]);
+    const tot = area.reduce((a, b) => a + b, 0);
+    return () => {
+      let r = rnd() * tot;
+      let i = 0;
+      while (i < ss.length - 1 && r > area[i]) r -= area[i++];
+      return ss[i];
+    };
+  })();
   const p = new THREE.Vector3();
   const n = new THREE.Vector3();
   const pos = new Float32Array(CONTOUR.count * 3);
@@ -590,12 +601,16 @@ async function buildContours() {
   const seed = new Float32Array(CONTOUR.count * 2);
   let k = 0;
   let tries = 0;
+  let sliceStart = performance.now();
+  let wokenSliceMs = woken ? 75 : 35;
   while (k < CONTOUR.count && tries++ < 3500000) {
-    if ((tries & 65535) === 0) {
+    if ((tries & 16383) === 0 && performance.now() - sliceStart >= wokenSliceMs) {
       await yieldFrame();
       if (disposed) return;
+      wokenSliceMs = woken ? 75 : 35;
+      sliceStart = performance.now();
     }
-    pick().sample(p, n);
+    (singleSampler || pick()).sample(p, n);
     if (p.y < -4.05) continue;
     orientOut(p, n);
     if (n.z < -0.25 && rnd() > 0.15) continue;
@@ -604,9 +619,14 @@ async function buildContours() {
     if (d > CONTOUR.half) continue;
     const b = t / CONTOUR.bead;
     if (Math.abs(b - Math.round(b)) * CONTOUR.bead > CONTOUR.beadHalf) continue;
-    pos.set([p.x, p.y, p.z], k * 3);
-    nor.set([n.x, n.y, n.z], k * 3);
-    seed.set([rnd(), rnd()], k * 2);
+    pos[k * 3] = p.x;
+    pos[k * 3 + 1] = p.y;
+    pos[k * 3 + 2] = p.z;
+    nor[k * 3] = n.x;
+    nor[k * 3 + 1] = n.y;
+    nor[k * 3 + 2] = n.z;
+    seed[k * 2] = rnd();
+    seed[k * 2 + 1] = rnd();
     k++;
   }
   const g = new THREE.BufferGeometry();
@@ -2521,6 +2541,7 @@ function onMessage(e) {
     syncPaused();
   }
   if (d.type === 'sentinel-wake') {
+    woken = true;
     startInit();
   }
   if (d.type === 'sentinel-ping') {
@@ -2605,6 +2626,7 @@ window.Sentinel = {
   },
 };
 
+let woken = false;
 let initStarted = false;
 async function startInit() {
   if (initStarted || disposed) return;
@@ -2663,6 +2685,7 @@ async function startInit() {
 // Keep embedded preload off the main HUD's critical first-paint path; start immediately if standalone or woken.
 const embedded = window.parent && window.parent !== window;
 if (!embedded) {
+  woken = true;
   startInit();
 } else if (typeof window.requestIdleCallback === 'function') {
   window.requestIdleCallback(() => startInit(), { timeout: 1400 });
