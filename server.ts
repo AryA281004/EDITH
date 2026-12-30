@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import express from 'express';
 import http from 'http';
 import path from 'path';
@@ -2795,6 +2796,10 @@ async function startServer() {
   });
 
   // ------------------------------------------------------------------ Vite / Static Serving
+  const threeDir = path.resolve(process.cwd(), 'node_modules', 'three');
+  if (fs.existsSync(threeDir)) {
+    app.use('/sentinel-head/vendor/three', express.static(threeDir));
+  }
   if (process.env.NODE_ENV !== 'production') {
     app.use('/sentinel-head', express.static(path.resolve(process.cwd(), 'public', 'sentinel-head')));
     const { createServer: createViteServer } = await import('vite');

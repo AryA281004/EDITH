@@ -11,19 +11,25 @@ E.D.I.T.H. Sentinel Holographic Head — Third-Party Notices & Attributions
        http://www.apache.org/licenses/LICENSE-2.0
 
    Modifications for E.D.I.T.H.:
-   - Self-hosted Three.js and LeePerrySmith.glb locally (no CDN requests).
+   - Replaced LeePerrySmith.glb with MakeHuman CC0 young female bust (makehuman_female_bust.glb).
+   - Added long flowing particle-strand hair with gentle sway and upswept almond eyes with iris glow, lash flick, and thin brows.
    - Added same-origin { state, level } postMessage audio reactivity (listening mic level + speaking voice level).
    - Added page visibility pause/resume, explicit GPU resource disposal, and graceful WebGL context-loss recovery.
-   - Tuned contour particle count around ~90,000 points.
+   - Tuned contour particles (~48,000), mountains, and bloom for fast loading.
    - Added clean disposal API on window.Sentinel.dispose().
 
-2. 3D Head Scan Model (models/LeePerrySmith.glb)
+2. Active 3D Female Bust Model (models/makehuman_female_bust.glb)
+   Derived exclusively from MakeHuman / MPFB2 CC0 1.0 Universal data assets
+   (https://github.com/makehumancommunity/mpfb2, commit 894957c40086d0751655c05fd75554014d186503):
+   - src/mpfb/data/3dobjs/base.obj (g body only)
+   - Young female macro targets and subtle anatomical targets (no GPL/AGPL MPFB code used).
+   Full CC0 1.0 Universal license text and exact target weights: models/MAKEHUMAN_LICENSE.md.
+
+3. Legacy 3D Head Scan Model (models/LeePerrySmith.glb, no longer loaded by default)
    "Infinite, 3D Head Scan" by Lee Perry-Smith
    Source: www.triplegangers.com / ir-ltd.net (as distributed with Three.js examples)
    Licensed under Creative Commons Attribution 3.0 Unported (CC BY 3.0):
        https://creativecommons.org/licenses/by/3.0/
-   Modified procedurally at runtime to smooth facial features (eyes, nose, mouth, ears)
-   and extend neck/shoulders into a featureless bust.
 
 3. Three.js (vendor/three/)
    Copyright (c) 2010-2026 Three.js authors

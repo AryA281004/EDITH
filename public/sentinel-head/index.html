@@ -141,7 +141,7 @@ camera.lookAt(CAM.target);
 
 const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, camera));
-const bloom = new UnrealBloomPass(new THREE.Vector2(512, 512), 0.95, 0.5, 0.26);
+const bloom = new UnrealBloomPass(new THREE.Vector2(384, 384), 0.95, 0.5, 0.26);
 composer.addPass(bloom);
 composer.addPass(new OutputPass());
 
@@ -160,10 +160,10 @@ const C = {
 const U = {
   uTime: { value: 0 },
   uHeadRot: { value: new THREE.Matrix3() },
-  uPivot: { value: new THREE.Vector3(0, -1.15, -0.1) },
+  uPivot: { value: new THREE.Vector3(0, -1.05, -0.05) },
   uBreath: { value: 0 },
   uPx: { value: 1 },
-  uCoreRest: { value: new THREE.Vector3(0, -0.12, 0.84) },
+  uCoreRest: { value: new THREE.Vector3(0, -0.18, 0.96) },
   uCore: { value: 0.5 },
   hc0: { value: C.white },
   hc1: { value: C.amber },
@@ -204,7 +204,7 @@ uniform float uRevealOn;
 uniform float uSynFade;
 uniform float uMtnFade;
 uniform vec3 hc0, hc1, hc2, hc3;
-float headW(float y) { return smoothstep(-1.4, -0.75, y); }
+float headW(float y) { return smoothstep(-1.35, -0.72, y); }
 vec3 deform(vec3 p) {
   float w = headW(p.y);
   vec3 r = uHeadRot * (p - uPivot) + uPivot;
@@ -216,12 +216,12 @@ vec3 deform(vec3 p) {
 }
 vec3 deformN(vec3 p, vec3 n) { return normalize(mix(n, uHeadRot * n, headW(p.y))); }
 float coreHeat(vec3 p) {
-  vec2 d = (p.xy - uCoreRest.xy) * vec2(0.78, 1.0);
+  vec2 d = (p.xy - uCoreRest.xy) * vec2(0.85, 1.05);
   float n = fbm2(p.xy * 3.4 + vec2(0.0, -uTime * 0.4)) - 0.47;
-  float r = length(d) * (1.0 + 1.1 * n);
-  float front = smoothstep(0.15, 0.55, p.z) * smoothstep(-1.0, -0.7, p.y);
-  float g = exp(-r * r / 0.05) * front;
-  return 1.35 * (1.0 - exp(-uCore * g * 0.95));
+  float r = length(d) * (1.0 + 0.9 * n);
+  float front = smoothstep(0.15, 0.55, p.z) * smoothstep(-1.0, -0.65, p.y);
+  float g = exp(-r * r / 0.065) * front;
+  return 0.20 * (1.0 - exp(-uCore * g * 0.85));
 }
 vec3 heatRamp(float h) {
   vec3 c = mix(hc3, hc2, smoothstep(0.05, 0.4, h));
@@ -398,20 +398,49 @@ void main() {
   float torsoLift = mix(mix(1.75, 1.4, smoothstep(-1.4, -1.1, p.y)), 0.85, smoothstep(-1.0, -0.88, p.y));
   float isTorso = 1.0 - smoothstep(-1.25, -1.05, p.y);
   float top = 1.0 - 0.55 * isTorso * smoothstep(0.5, 0.85, aNormal.y);
-  float gain = min(2.3, top * mix(edge, smoothstep(0.0, 0.14, facing), isTorso) * mix(0.65 + 1.35 * rim, 1.15 + 0.95 * rim, isTorso) * rb * body * chest * torsoLift * tw * uLine * (1.0 + h * 0.9) * (1.0 + 0.7 * uWave * glow * abs(wf)));
+  float gain = min(2.15, top * mix(edge, smoothstep(0.0, 0.14, facing), isTorso) * mix(0.62 + 1.35 * rim, 1.1 + 0.9 * rim, isTorso) * rb * body * chest * torsoLift * tw * uLine * (1.0 + h * 0.55) * (1.0 + 0.5 * uWave * glow * abs(wf)));
+  // Accentuate sculpted feminine features at exact measured MakeHuman coordinates:
+  // Closed lips (y=-0.51, cupid's bow + soft lower lip + crisp dark lip parting line)
+  float lipX = p.x / 0.23;
+  float cupidsBow = -0.022 * exp(-pow(lipX * 2.4, 2.0)) + 0.022 * exp(-pow((abs(lipX) - 0.36) * 3.0, 2.0));
+  float lipSeamY = -0.505 + 0.018 * lipX * lipX + cupidsBow * 0.45;
+  float lipEnvX = exp(-pow(lipX, 2.4));
+  float upperLip = exp(-pow((p.y - (lipSeamY + 0.036 + cupidsBow * 0.55)) / 0.030, 2.0)) * lipEnvX;
+  float lowerLip = exp(-pow((p.y - (lipSeamY - 0.044)) / 0.036, 2.0)) * exp(-pow(lipX * 1.12, 2.2));
+  float lipPart = exp(-pow((p.y - lipSeamY) / 0.016, 2.0)) * exp(-pow(lipX * 1.05, 2.2));
+  float lipFront = smoothstep(0.76, 0.96, p.z);
+  float lipHighlight = (upperLip * 0.92 + lowerLip * 1.08) * lipFront;
+  float lipDarken = lipPart * lipFront;
+
+  // Small sculpted nose: slender bridge sheen, crisp tip button, subtle nostril wings
+  float noseBridge = exp(-pow(p.x / 0.055, 2.0)) * smoothstep(-0.22, -0.02, p.y) * (1.0 - smoothstep(0.08, 0.26, p.y)) * smoothstep(0.84, 0.99, p.z);
+  float noseTip = exp(-dot(vec2(p.x / 0.095, (p.y + 0.205) / 0.075), vec2(p.x / 0.095, (p.y + 0.205) / 0.075))) * smoothstep(0.92, 1.03, p.z);
+  float nostrilWing = exp(-dot(vec2((abs(p.x) - 0.125) / 0.055, (p.y + 0.265) / 0.045), vec2((abs(p.x) - 0.125) / 0.055, (p.y + 0.265) / 0.045))) * smoothstep(0.80, 0.96, p.z);
+  float underNoseShadow = exp(-dot(vec2(p.x / 0.13, (p.y + 0.315) / 0.042), vec2(p.x / 0.13, (p.y + 0.315) / 0.042))) * smoothstep(0.82, 0.98, p.z);
+
+  // Soft high cheekbones, gently tapered chin & slender jawline
+  float cheekMask = exp(-pow((p.y + 0.06) / 0.145, 2.0)) * exp(-pow((abs(p.x) - 0.43) / 0.17, 2.0)) * smoothstep(0.45, 0.80, p.z);
+  float chinPoint = exp(-dot(vec2(p.x / 0.17, (p.y + 0.745) / 0.095), vec2(p.x / 0.17, (p.y + 0.745) / 0.095))) * smoothstep(0.68, 0.89, p.z);
+  float jawLine = exp(-pow((p.y + (0.76 - 0.42 * smoothstep(0.0, 0.62, abs(p.x)))) / 0.065, 2.0)) * smoothstep(0.08, 0.22, abs(p.x)) * (1.0 - smoothstep(0.55, 0.74, abs(p.x))) * smoothstep(0.20, 0.62, p.z);
+
+  float featBright = clamp(lipHighlight * 1.15 + noseTip * 1.0 + noseBridge * 0.68 + nostrilWing * 0.48 + cheekMask * 0.70 + chinPoint * 0.60 + jawLine * 0.46, 0.0, 1.85);
+  col = mix(col, hc2 * 1.28, clamp(lipHighlight * 0.56 + noseTip * 0.52 + noseBridge * 0.30 + cheekMask * 0.34 + chinPoint * 0.30, 0.0, 0.92));
+  col = mix(col, hc1 * 1.12, clamp(noseTip * 0.30 + lowerLip * lipFront * 0.32 + upperLip * lipFront * 0.16 + cheekMask * 0.15, 0.0, 0.62));
+  float featDark = clamp(1.0 - lipDarken * 0.86 - underNoseShadow * 0.54, 0.14, 1.0);
+
   // Neck-up contour fill sweep during orb->awaken transition (with bright leading scan edge)
   float rev = (1.0 - smoothstep(uRevealY - 0.28, uRevealY + 0.12, p.y)) * uRevealOn;
   float scanBand = exp(-pow((p.y - uRevealY) / 0.18, 2.0)) * step(0.01, uRevealOn) * (1.0 - smoothstep(1.2, 2.2, uRevealY));
   col = mix(col, hc1, clamp(scanBand * 0.85, 0.0, 1.0));
-  vCol = col * (gain * rev + scanBand * 1.45 * uRevealOn);
-  gl_PointSize = uPx * (1.0 + aSeed.y * 0.45) * (7.2 / -mv.z);
+  vCol = col * (gain * (1.0 + featBright * 1.72) * featDark * rev + scanBand * 1.45 * uRevealOn);
+  gl_PointSize = uPx * (1.0 + aSeed.y * 0.45 + featBright * 0.18) * (8.2 / -mv.z);
   gl_Position = projectionMatrix * mv;
 }`,
   fragmentShader: /* glsl */`
 varying vec3 vCol;
 void main() {
   float a = 1.0 - smoothstep(0.0, 0.5, length(gl_PointCoord - 0.5));
-  gl_FragColor = vec4(vCol * a * sqrt(a) * 1.35, 1.0);
+  gl_FragColor = vec4(vCol * a * sqrt(a) * 1.45, 1.0);
 }`,
   transparent: true,
   blending: THREE.AdditiveBlending,
@@ -437,7 +466,7 @@ let contours = null;
 let coreRest = new THREE.Vector3(0, -0.12, 0.84);
 
 // ---------------------------------------------------------------- surface map & orientation helpers
-const SM = { w: 540, h: 520, x0: -2.7, x1: 2.7, y0: -4.0, y1: 1.2, z: null, hit: null };
+const SM = { w: 360, h: 350, x0: -2.7, x1: 2.7, y0: -4.0, y1: 1.2, z: null, hit: null };
 function buildSurfaceMap() {
   const canFloat = renderer.capabilities.isWebGL2 && renderer.extensions.has('EXT_color_buffer_float');
   if (canFloat) {
@@ -550,8 +579,8 @@ function samplerSet() {
   };
 }
 
-// ---------------------------------------------------------------- contour particles (~90k)
-const CONTOUR = { count: 90000, D: 28, half: 0.0036, bead: 0.03, beadHalf: 0.0062 };
+// ---------------------------------------------------------------- contour particles (~48k, lighter load)
+const CONTOUR = { count: 48000, D: 28, half: 0.0046, bead: 0.03, beadHalf: 0.0076 };
 function lineDist(p, r) {
   if (r < smooth(-1.0, -0.88, p.y)) {
     const u = p.y * CONTOUR.D + 0.45 * Math.sin(p.x * 2.3 + p.z * 1.7) + 0.25 * Math.sin(p.z * 4.1 - p.x * 1.3 + 1.7);
@@ -603,7 +632,7 @@ async function buildContours() {
   let tries = 0;
   let sliceStart = performance.now();
   let wokenSliceMs = woken ? 75 : 35;
-  while (k < CONTOUR.count && tries++ < 3500000) {
+  while (k < CONTOUR.count && tries++ < 1400000) {
     if ((tries & 16383) === 0 && performance.now() - sliceStart >= wokenSliceMs) {
       await yieldFrame();
       if (disposed) return;
@@ -678,7 +707,7 @@ void main() {
 const coreHaze = glowSprite(1.02, [C.white, C.amber, C.orange, C.crimson], 1.3);
 const nodeGlow = glowSprite(0.42, [C.white, C.gold, C.orange, C.crimson], 0.8);
 
-// ---------------------------------------------------------------- two live electric-arc almond eyes
+// ---------------------------------------------------------------- two upswept almond electric eyes + iris glow + lash flick + thin brows
 const eyeMat = new THREE.ShaderMaterial({
   uniforms: {
     ...U,
@@ -709,73 +738,95 @@ float ridgeArc(vec2 p, float freq, float speed, float seed) {
 }
 
 void main() {
-  // Centered eye-local coordinates in [-1, 1] x [-1, 1], outer corner tilted slightly upward
+  // Larger local canvas: x in [-1, 1] (mirrored so +x = outer corner), y in [-1, 1]
+  // Eye center sits slightly below canvas center (y0 = -0.14) so thin arched brow fits cleanly above!
   vec2 p = vUv * 2.0 - 1.0;
-  float mx = p.x * vSide; // positive = outer corner, negative = inner corner
-  float ang = 0.21;
+  float mx = p.x * vSide; // + = outer corner, - = inner corner
+  float py = p.y + 0.16;
+
+  // Graceful upswept feline-almond tilt
+  float ang = 0.22;
   float ca = cos(ang), sa = sin(ang);
-  vec2 r = vec2(mx * ca + p.y * sa, -mx * sa + p.y * ca);
+  vec2 r = vec2(mx * ca + py * sa, -mx * sa + py * ca);
 
-  // Subtle sleek upswept almond asymmetry
-  float width = 0.66;
+  // Larger, rounder-yet-sleek almond aperture (no thin visor slit!)
+  float width = 0.62;
   float nx = r.x / width;
-  float upperArch = 0.185 * pow(max(0.0, 1.0 - nx * nx), 0.72) * (1.0 + 0.16 * smoothstep(-0.3, 0.8, nx));
-  float lowerArch = -0.125 * pow(max(0.0, 1.0 - nx * nx), 0.90);
+  float ax = clamp(abs(nx), 0.0, 1.0);
+  float upperArch = 0.265 * pow(max(0.0, 1.0 - ax * ax), 0.68) * (1.0 + 0.16 * smoothstep(-0.3, 0.85, nx));
+  float lowerArch = -0.185 * pow(max(0.0, 1.0 - ax * ax), 0.86) * (1.0 - 0.10 * smoothstep(0.1, 0.9, nx));
 
-  // Smooth blinking closes aperture down to a thin glowing electric line
-  float open = mix(1.0, 0.08, clamp(uEyeBlink, 0.0, 1.0));
-  float yMid = 0.015;
+  // Smooth natural blink closes upper lid down to lower lid
+  float open = mix(1.0, 0.07, clamp(uEyeBlink, 0.0, 1.0));
+  float yMid = 0.01;
   float yTop = yMid + (upperArch - yMid) * open;
   float yBot = yMid + (lowerArch - yMid) * open;
 
-  // Almond interior & crisp luminous rim
-  float inX = 1.0 - smoothstep(0.84, 1.04, abs(nx));
-  float dTop = yTop - r.y;
-  float dBot = r.y - yBot;
-  float inside = smoothstep(-0.025, 0.022, min(dTop, dBot)) * inX;
-  float rimDist = min(abs(r.y - yTop), abs(r.y - yBot));
-  float rim = exp(-pow(rimDist / 0.022, 2.0)) * inX;
+  float inX = 1.0 - smoothstep(0.88, 1.05, abs(nx));
+  float inside = smoothstep(-0.02, 0.018, min(yTop - r.y, r.y - yBot)) * inX;
 
-  // Electric iris focal core with subtle horizontal side glance (thinking)
-  vec2 gaze = vec2(nx * 0.78 - uEyeGlance * 0.24, (r.y - yMid) * (3.1 / max(0.18, open)));
+  // Crisp winged upper lash line + delicate lower lash line
+  float upperLidLine = exp(-pow((r.y - yTop) / 0.022, 2.0)) * inX * (0.85 + 0.35 * smoothstep(-0.1, 0.85, nx));
+  float lowerLidLine = exp(-pow((r.y - yBot) / 0.016, 2.0)) * inX * 0.62;
+
+  // Winged lash-like lightning flick extending outward & upward from outer corner
+  float fx = nx - 0.82;
+  float flickCurve = yMid + 0.16 * smoothstep(0.0, 0.55, fx) + 0.24 * max(0.0, fx) * max(0.0, fx);
+  float flickMask = smoothstep(-0.05, 0.06, fx) * (1.0 - smoothstep(0.32, 0.62, fx));
+  float flickArcN = 0.016 * (fbm2(vec2(fx * 12.0 - uTime * (4.0 + 4.0 * uEyeCrackle), vSide * 5.1)) - 0.5);
+  float lashFlick = exp(-pow((r.y - flickCurve - flickArcN) / 0.019, 2.0)) * flickMask * (1.0 - 0.55 * uEyeBlink);
+  // Secondary tiny upper feather lash flick
+  float lashFlick2 = exp(-pow((r.y - (flickCurve + 0.065) - flickArcN * 1.4) / 0.013, 2.0)) * smoothstep(0.06, 0.16, fx) * (1.0 - smoothstep(0.28, 0.48, fx)) * (1.0 - 0.65 * uEyeBlink) * 0.72;
+
+  // Visible, jewel-like glowing iris & dark pupil (NO solid white bar!)
+  vec2 gaze = vec2((nx - uEyeGlance * 0.20) * 1.06, (r.y - yMid - 0.015) * (1.62 / max(0.22, open)));
   float gDist = length(gaze);
-  float core = exp(-gDist * gDist * 26.0) * inside;
-  float irisRing = exp(-pow((gDist - 0.34) / 0.042, 2.0)) * inside;
+  float pupil = 1.0 - smoothstep(0.10, 0.145, gDist);
+  float irisDisc = (1.0 - smoothstep(0.31, 0.38, gDist)) * (1.0 - pupil * 0.90) * inside;
+  float irisRing = exp(-pow((gDist - 0.33) / 0.028, 2.0)) * inside;
+  float innerRing = exp(-pow((gDist - 0.165) / 0.018, 2.0)) * inside;
 
-  // Crisp multi-layered live electric arcs inside the almond
-  float sp = 3.0 + 5.8 * uEyeCrackle;
-  float arcA = pow(ridgeArc(r * vec2(1.4, 2.2), 7.5, sp, vSide * 3.1), 8.5);
-  float arcB = pow(ridgeArc(r * vec2(2.2, 1.5) + 1.7, 11.2, -sp * 1.25, vSide * 7.3), 9.0);
-  float arcC = pow(ridgeArc(vec2(nx * 3.2, r.y * 5.0) - 0.8, 5.2, sp * 0.9, vSide * 5.4), 7.5);
-  float arcs = (arcA * 1.1 + arcB * 0.95 + arcC * 0.7) * (inside * 1.25 + rim * 1.1);
+  // Radial electric iris filaments
+  float iAng = atan(gaze.y, gaze.x);
+  float irisFibers = pow(0.5 + 0.5 * sin(iAng * 18.0 + fbm2(vec2(gDist * 8.0, iAng * 2.0 - uTime * (1.5 + 2.5 * uEyeCrackle))) * 6.0), 4.0);
+  float irisGlow = irisDisc * (0.30 + 0.70 * irisFibers) + irisRing * 1.08 + innerRing * 0.60;
 
-  // Crisp crackling micro-forks flickering tightly outward from the outer corner & lid (never cover the face)
-  float outerCorner = smoothstep(0.45, 0.92, nx) * (1.0 - smoothstep(1.0, 1.48, nx));
-  float innerCorner = smoothstep(0.75, 0.98, -nx) * (1.0 - smoothstep(1.0, 1.24, -nx));
-  float forkZone = max(outerCorner, innerCorner * 0.5);
-  float forkMask = forkZone * exp(-pow((r.y - 0.02) / 0.20, 2.0));
-  float forkArc = pow(ridgeArc(r * vec2(2.1, 2.6) + 4.3, 10.5, sp * 1.7, vSide * 11.7), 9.5);
-  float pulseFlicker = 0.45 + 0.55 * step(0.36, fract(sin(floor(uTime * (12.0 + 14.0 * uEyeCrackle)) * 37.3 + vSide * 13.7) * 43758.5));
-  float forks = forkArc * forkMask * pulseFlicker * (0.9 + 0.9 * uEyeCrackle);
+  // Subtle sclera crimson arc whispers around the iris (leaves corners softer so iris stands out!)
+  float sp = 2.6 + 5.2 * uEyeCrackle;
+  float arcA = pow(ridgeArc(r * vec2(1.6, 2.3), 8.0, sp, vSide * 3.1), 9.0);
+  float scleraWhisp = inside * (0.04 + 0.16 * arcA * smoothstep(0.26, 0.52, gDist));
 
-  // Brief erratic flicker on error state
-  float errFlick = 1.0 - uEyeError * 0.82 * step(0.38, fract(sin(floor(uTime * 36.0) * 91.7) * 43758.5));
+  // Tiny warm white-hot specular catchlight in upper-left of iris (instant lifelike feminine gaze!)
+  vec2 specP = gaze - vec2(-0.10, 0.12);
+  float catchlight = exp(-dot(specP, specP) / 0.0040) * inside * (1.0 - smoothstep(0.5, 0.9, uEyeBlink));
 
-  // Balanced energy so interior stays amber-to-red while arcs & focal pupil burn white-hot
-  float energy = (core * 1.15 + irisRing * 0.58 + rim * 0.62 + inside * 0.11 + arcs * 1.25 + forks * 1.45);
-  energy *= uEyeOn * (uEyeBright * 0.78 + uEyeFlash * 1.55) * errFlick;
+  // Thin, softly arched sculpted eyebrow cleanly above the eye socket
+  float bx = mx / 0.80;
+  float browY = 0.54 + 0.16 * (1.0 - pow(abs(bx - 0.18), 1.65)) - 0.08 * smoothstep(0.30, 1.0, bx);
+  float browMask = smoothstep(-0.92, -0.70, bx) * (1.0 - smoothstep(0.72, 1.02, bx));
+  float browThick = mix(0.023, 0.009, smoothstep(0.0, 0.92, abs(bx - 0.05)));
+  float browLine = exp(-pow((py - browY) / browThick, 2.0)) * browMask * 0.82;
 
-  // Tight crimson socket halo
-  float halo = exp(-dot(vec2(nx * 0.95, (r.y - yMid) * 3.2), vec2(nx * 0.95, (r.y - yMid) * 3.2)) * 4.4) * uEyeOn * uEyeBright * errFlick;
+  // Flicker on error state
+  float errFlick = 1.0 - uEyeError * 0.8 * step(0.38, fract(sin(floor(uTime * 36.0) * 91.7) * 43758.5));
+  float stateBoost = uEyeOn * (uEyeBright * 0.85 + uEyeFlash * 1.45) * errFlick;
 
-  vec3 col = mix(cDeep, cRed, smoothstep(0.03, 0.28, energy));
-  col = mix(col, cAmber, smoothstep(0.28, 0.68, energy));
-  col = mix(col, cWhite, smoothstep(0.68, 1.15, energy));
-  col += cRed * halo * 0.28;
+  // Layer rich crimson -> amber -> selective white-hot (never clipping the whole eye to white!)
+  vec3 col = vec3(0.0);
+  // Crimson socket warmth + subtle sclera
+  float halo = exp(-dot(vec2(nx * 0.88, (r.y - yMid) * 2.5), vec2(nx * 0.88, (r.y - yMid) * 2.5)) * 3.8) * 0.16;
+  col += cDeep * (halo + scleraWhisp * 1.4);
+  col += cRed * (irisGlow * 0.72 + lowerLidLine * 0.55 + scleraWhisp * 0.85 + browLine * 0.72);
+  col += cAmber * (irisRing * 0.85 + innerRing * 0.65 + upperLidLine * 0.78 + lashFlick * 0.95 + lashFlick2 * 0.72 + browLine * 0.38);
+  col += cWhite * (catchlight * 1.55 + upperLidLine * 0.32 + lashFlick * 0.42 + irisRing * 0.25);
 
-  float outA = clamp(energy * 0.92 + halo * 0.20, 0.0, 1.55);
+  // Darken pupil center cleanly so iris pops
+  float pupilCut = 1.0 - 0.72 * pupil * inside * (1.0 - catchlight);
+  col *= pupilCut * stateBoost;
+
+  float outA = max(max(col.r, col.g), col.b);
   if (outA < 0.004) discard;
-  gl_FragColor = vec4(col * outA * 0.78, 1.0);
+  gl_FragColor = vec4(col, 1.0);
 }`,
   transparent: true,
   blending: THREE.AdditiveBlending,
@@ -785,7 +836,7 @@ void main() {
 });
 
 let eyesMesh = null;
-const EYE_ANCHORS = { left: new THREE.Vector3(-0.235, 0.075, 0.8), right: new THREE.Vector3(0.235, 0.075, 0.8) };
+const EYE_ANCHORS = { left: new THREE.Vector3(-0.315, 0.125, 0.75), right: new THREE.Vector3(0.315, 0.125, 0.75) };
 
 function buildEyes() {
   if (eyesMesh) {
@@ -793,10 +844,10 @@ function buildEyes() {
     eyesMesh.geometry.dispose();
     eyesMesh = null;
   }
-  const segX = 16;
-  const segY = 8;
-  const w = 0.44;
-  const h = 0.22;
+  const segX = 18;
+  const segY = 14;
+  const w = 0.56;
+  const h = 0.48;
   const pos = [];
   const uvs = [];
   const sides = [];
@@ -804,8 +855,9 @@ function buildEyes() {
   let vBase = 0;
 
   for (const side of [-1, 1]) {
-    const cx = side * 0.225;
-    const cy = 0.075;
+    const cx = side * 0.305;
+    const cy = 0.125;
+    const browShiftY = 0.065; // center quad upward slightly so thin brow has plenty of room
     const anchor = surf(cx, cy, 0);
     if (anchor) {
       if (side < 0) EYE_ANCHORS.left.copy(anchor.p);
@@ -816,17 +868,14 @@ function buildEyes() {
       for (let ix = 0; ix <= segX; ix++) {
         const u = ix / segX;
         const x = cx + (u - 0.5) * w;
-        const y = cy + (v - 0.5) * h;
+        const y = cy + browShiftY + (v - 0.5) * h;
         const hit = surf(x, y, 0);
-        if (hit) {
-          pos.push(
-            hit.p.x + hit.n.x * 0.028,
-            hit.p.y + hit.n.y * 0.028,
-            hit.p.z + hit.n.z * 0.032,
-          );
-        } else {
-          pos.push(x, y, 0.82);
-        }
+        // Clamp minimum z forward inside the MakeHuman eye socket opening so iris/lash never clip inside eyeball cavity
+        const baseZ = hit ? Math.max(hit.p.z, 0.71) : 0.74;
+        const nx = hit ? hit.n.x : side * 0.12;
+        const ny = hit ? hit.n.y : 0.04;
+        const nz = hit ? Math.max(0.55, hit.n.z) : 0.92;
+        pos.push(x + nx * 0.022, y + ny * 0.018, baseZ + nz * 0.036);
         uvs.push(u, v);
         sides.push(side);
       }
@@ -853,6 +902,260 @@ function buildEyes() {
   eyesMesh.renderOrder = 6;
   eyesMesh.frustumCulled = false;
   bust.add(eyesMesh);
+}
+
+// ---------------------------------------------------------------- long flowing feminine particle-strand hair
+const hairLineMat = new THREE.ShaderMaterial({
+  uniforms: { ...U, cDeep: { value: C.deep }, cBright: { value: C.bright }, cAmber: { value: C.amber }, cGold: { value: C.gold } },
+  vertexShader: GLSL_BODY + /* glsl */`
+attribute float aStrandT;
+attribute float aStrandSeed;
+attribute float aHairLayer;
+varying float vT;
+varying float vSeed;
+varying float vLayer;
+varying float vRev;
+void main() {
+  float t = aStrandT;
+  // Smooth flowing S-wave sway increasing gracefully toward the ends
+  float swayW = t * t;
+  float ph = uTime * (0.95 + 0.35 * aStrandSeed) + aStrandSeed * 6.283;
+  vec3 p = position;
+  p.x += (sin(ph - t * 3.4) * 0.07 + cos(ph * 0.55 - t * 2.1) * 0.03) * swayW;
+  p.z += sin(ph * 0.8 - t * 2.8 + 1.3) * 0.055 * swayW;
+  // Attach roots tightly to the skull deform(), blend smoothly into shoulder/gravity lag down the strands
+  vec3 rootDef = uHeadRot * (p - uPivot) + uPivot;
+  float headFollow = mix(1.0, 0.22, smoothstep(0.18, 0.85, t));
+  vec3 q = mix(p, rootDef, headFollow);
+  float chest = 1.0 - smoothstep(-2.4, -1.45, p.y);
+  q += vec3(0.0, 0.02, 0.014) * uBreath * chest * smoothstep(0.35, 0.9, t);
+  vT = t;
+  vSeed = aStrandSeed;
+  vLayer = aHairLayer;
+  vRev = (1.0 - smoothstep(uRevealY - 0.32, uRevealY + 0.14, p.y)) * uRevealOn;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(q, 1.0);
+}`,
+  fragmentShader: /* glsl */`
+uniform float uTime;
+uniform vec3 cDeep, cBright, cAmber, cGold;
+varying float vT;
+varying float vSeed;
+varying float vLayer;
+varying float vRev;
+void main() {
+  // Rich ruby-crimson root -> luminous rose-crimson mid-lengths -> soft warm amber-gold edge sheen & tips
+  float wave = 0.5 + 0.5 * sin(vT * 8.5 - uTime * (1.2 + 0.6 * vSeed) + vSeed * 12.0);
+  float fadeEnds = smoothstep(0.0, 0.09, vT) * (1.0 - smoothstep(0.78, 1.0, vT));
+  vec3 col = mix(cDeep * 1.15, cBright, smoothstep(0.06, 0.58, vT));
+  float goldRim = vLayer * (0.14 + 0.28 * wave) + smoothstep(0.62, 0.96, vT) * 0.16 * wave;
+  col = mix(col, cAmber, clamp(goldRim * 0.56, 0.0, 0.65));
+  float alpha = (0.11 + 0.21 * vLayer) * fadeEnds * (0.76 + 0.24 * wave) * vRev;
+  if (alpha < 0.004) discard;
+  gl_FragColor = vec4(col * alpha * 0.92, 1.0);
+}`,
+  transparent: true,
+  blending: THREE.AdditiveBlending,
+  depthWrite: false,
+  depthFunc: THREE.LessEqualDepth,
+});
+
+const hairDotMat = new THREE.ShaderMaterial({
+  uniforms: { ...U, cBright: { value: C.bright }, cAmber: { value: C.amber }, cWhite: { value: C.white } },
+  vertexShader: GLSL_BODY + /* glsl */`
+attribute float aStrandT;
+attribute float aStrandSeed;
+attribute float aHairLayer;
+varying float vT;
+varying float vSeed;
+varying float vLayer;
+varying float vRev;
+void main() {
+  float t = aStrandT;
+  float swayW = t * t;
+  float ph = uTime * (0.95 + 0.35 * aStrandSeed) + aStrandSeed * 6.283;
+  vec3 p = position;
+  p.x += (sin(ph - t * 3.4) * 0.07 + cos(ph * 0.55 - t * 2.1) * 0.03) * swayW;
+  p.z += sin(ph * 0.8 - t * 2.8 + 1.3) * 0.055 * swayW;
+  vec3 rootDef = uHeadRot * (p - uPivot) + uPivot;
+  float headFollow = mix(1.0, 0.22, smoothstep(0.18, 0.85, t));
+  vec3 q = mix(p, rootDef, headFollow);
+  float chest = 1.0 - smoothstep(-2.4, -1.45, p.y);
+  q += vec3(0.0, 0.02, 0.014) * uBreath * chest * smoothstep(0.35, 0.9, t);
+  vec4 mv = modelViewMatrix * vec4(q, 1.0);
+  vT = t;
+  vSeed = aStrandSeed;
+  vLayer = aHairLayer;
+  vRev = (1.0 - smoothstep(uRevealY - 0.32, uRevealY + 0.14, p.y)) * uRevealOn;
+  gl_PointSize = uPx * (0.85 + 0.55 * aStrandSeed + 0.35 * aHairLayer) * (6.2 / -mv.z);
+  gl_Position = projectionMatrix * mv;
+}`,
+  fragmentShader: /* glsl */`
+uniform float uTime;
+uniform vec3 cBright, cAmber, cWhite;
+varying float vT;
+varying float vSeed;
+varying float vLayer;
+varying float vRev;
+void main() {
+  float a = 1.0 - smoothstep(0.0, 0.5, length(gl_PointCoord - 0.5));
+  float twinkle = 0.55 + 0.45 * sin(uTime * (1.8 + 2.4 * vSeed) + vSeed * 40.0 + vT * 8.0);
+  float fadeEnds = smoothstep(0.0, 0.08, vT) * (1.0 - smoothstep(0.78, 1.0, vT));
+  vec3 col = mix(cBright, cAmber, clamp(vLayer * 0.36 + twinkle * 0.18, 0.0, 0.78));
+  col = mix(col, cWhite, pow(twinkle * vLayer, 4.5) * 0.28);
+  gl_FragColor = vec4(col * a * a * fadeEnds * twinkle * (0.22 + 0.30 * vLayer) * vRev, 1.0);
+}`,
+  transparent: true,
+  blending: THREE.AdditiveBlending,
+  depthWrite: false,
+  depthFunc: THREE.LessEqualDepth,
+});
+
+let hairGroup = null;
+function buildHair() {
+  if (hairGroup) {
+    hairGroup.traverse((o) => {
+      if (o.geometry) o.geometry.dispose();
+    });
+    bust.remove(hairGroup);
+    hairGroup = null;
+  }
+  rnd = mulberry32(2026);
+  const segPos = [], segT = [], segS = [], segL = [];
+  const dotPos = [], dotT = [], dotS = [], dotL = [];
+
+  const STRANDS = 264;
+  const SEGS = 30;
+
+  for (let i = 0; i < STRANDS; i++) {
+    const seed = rnd();
+    const side = i % 2 === 0 ? 1 : -1;
+    const isBangs = i < 56; // soft sweeping curtain bangs draped across the upper forehead & temples
+    const isCurtain = i >= 56 && i < 120; // face-framing layers curving along cheekbones & jaw
+    const isVolume = i >= 120 && i < 210; // rich cascading lengths flowing past sloping shoulders
+    const layer = isBangs ? 0.90 + 0.10 * rnd() : isCurtain ? 0.78 + 0.20 * rnd() : isVolume ? 0.52 + 0.38 * rnd() : 0.28 + 0.38 * rnd();
+
+    // Exact skull dome center-part anchor (crown top y = 1.235) — smooth hug, zero vertical horn puff!
+    const thetaMag = isBangs
+      ? 0.14 + rnd() * 0.62
+      : isCurtain
+        ? 0.58 + rnd() * 0.72
+        : isVolume
+          ? 1.08 + rnd() * 1.15
+          : 1.95 + rnd() * 1.18;
+    const theta = side * thetaMag;
+    const sinT = Math.sin(theta), cosT = Math.cos(theta);
+
+    const partZ = isBangs
+      ? 0.34 + rnd() * 0.32
+      : isCurtain
+        ? 0.10 + (rnd() - 0.5) * 0.38
+        : -0.18 + (rnd() - 0.5) * 0.50;
+    const rootX = side * (0.012 + rnd() * (isBangs ? 0.08 : 0.035));
+    const rootY = isBangs ? 1.14 - Math.max(0, partZ - 0.36) * 0.42 : 1.235 - Math.abs(partZ + 0.05) * 0.12;
+    const endY = isBangs
+      ? -1.10 - rnd() * 0.95
+      : isCurtain
+        ? -2.25 - rnd() * 0.65
+        : isVolume
+          ? -2.75 - rnd() * 0.52
+          : -2.90 - rnd() * 0.42;
+
+    const crownLift = isBangs ? 0.025 + 0.022 * rnd() : 0.035 + 0.03 * rnd();
+    const rxTarget = 0.77 + rnd() * 0.08;
+    const rzTarget = 0.89 + rnd() * 0.08;
+    const waveFreq = 1.65 + rnd() * 1.05;
+    const wavePhase = rnd() * Math.PI * 2;
+    const waveAmp = (isBangs ? 0.035 : isCurtain ? 0.055 : 0.085) + rnd() * 0.05;
+    const bangZ = 0.74 + 0.14 * rnd();
+    const flare = isBangs
+      ? 0.18 + rnd() * 0.16
+      : isCurtain
+        ? 0.38 + rnd() * 0.24
+        : isVolume
+          ? 0.68 + rnd() * 0.56
+          : 0.42 + rnd() * 0.48;
+
+    let prev = null;
+    for (let s = 0; s <= SEGS; s++) {
+      const t = s / SEGS;
+      // Smooth spherical skull wrap in the first 34% — hugs cranium & lowers forehead hairline naturally!
+      const domeT = Math.min(1, t / 0.34);
+      const domeEase = Math.sin(domeT * Math.PI * 0.5);
+      const yCurve = isBangs ? Math.pow(t, 0.88) : smooth(0.0, 1.0, t);
+      const yCrown = rootY + Math.sin(domeT * Math.PI) * crownLift;
+      const y = yCrown * (1 - yCurve) + endY * yCurve;
+
+      // Clear the sloping shoulders smoothly so strands drape around the outside of the silhouette
+      const shoulderPush = Math.max(0, 1.0 - Math.abs(y + 1.92) / 1.08) * 0.48;
+      const radX = domeEase * (rxTarget + flare * t * t + shoulderPush * (0.42 + 0.58 * Math.abs(sinT)));
+      const radZ = domeEase * (rzTarget + flare * 0.26 * t * t);
+
+      let x = rootX * (1 - domeEase) + sinT * radX;
+      let z = partZ * (1 - domeEase) + (cosT * radZ - 0.06);
+
+      if (isBangs) {
+        // Sweeping diagonal curtain bangs: cover upper forehead gracefully down to temple/cheekbone, clearing eyes!
+        const browClear = smooth(0.18, 0.52, t);
+        const dropSweep = Math.sin(Math.min(1, t * 2.1) * Math.PI * 0.5);
+        x = rootX + side * (0.14 * dropSweep + 0.58 * browClear + 0.34 * t + 0.08 * seed);
+        z = bangZ * (1 - smooth(0.28, 0.82, t)) + (0.48 - 0.42 * t) * smooth(0.28, 0.82, t);
+        // Keep strands hugging smoothly slightly outside forehead/temple surface
+        if (y > 0.32 && z < 0.78) z += 0.16 * (1 - Math.abs(x) / 0.88);
+      } else if (isCurtain) {
+        const templeClear = smooth(0.06, 0.30, t);
+        const cheekFrame = Math.exp(-Math.pow((t - 0.38) / 0.18, 2));
+        x += side * (0.11 * templeClear + 0.12 * cheekFrame + 0.20 * t);
+        z += 0.12 * (1 - smooth(0.20, 0.68, t)) - 0.22 * t;
+      } else if (isVolume) {
+        x += side * 0.16 * t;
+        z -= 0.08 + 0.22 * t;
+      } else {
+        z -= 0.18 + 0.26 * t;
+      }
+
+      // Soft natural S-wave movement down the length
+      const curl = Math.sin(t * Math.PI * waveFreq + wavePhase) * waveAmp * Math.min(1, t * 2.4);
+      x += curl * (cosT >= 0 ? 1 : 0.72);
+      z += Math.cos(t * Math.PI * waveFreq * 0.8 + wavePhase) * waveAmp * 0.45 * t;
+
+      const cur = [x, y, z];
+      if (prev) {
+        segPos.push(prev[0], prev[1], prev[2], cur[0], cur[1], cur[2]);
+        segT.push(t - 1 / SEGS, t);
+        segS.push(seed, seed);
+        segL.push(layer, layer);
+      }
+      if (s % 2 === 0 || (layer > 0.76 && s > 1)) {
+        dotPos.push(cur[0], cur[1], cur[2]);
+        dotT.push(t);
+        dotS.push(seed);
+        dotL.push(layer);
+      }
+      prev = cur;
+    }
+  }
+
+  hairGroup = new THREE.Group();
+  const lg = new THREE.BufferGeometry();
+  lg.setAttribute('position', new THREE.Float32BufferAttribute(segPos, 3));
+  lg.setAttribute('aStrandT', new THREE.Float32BufferAttribute(segT, 1));
+  lg.setAttribute('aStrandSeed', new THREE.Float32BufferAttribute(segS, 1));
+  lg.setAttribute('aHairLayer', new THREE.Float32BufferAttribute(segL, 1));
+  const lines = new THREE.LineSegments(lg, hairLineMat);
+  lines.frustumCulled = false;
+  lines.renderOrder = 3;
+
+  const dg = new THREE.BufferGeometry();
+  dg.setAttribute('position', new THREE.Float32BufferAttribute(dotPos, 3));
+  dg.setAttribute('aStrandT', new THREE.Float32BufferAttribute(dotT, 1));
+  dg.setAttribute('aStrandSeed', new THREE.Float32BufferAttribute(dotS, 1));
+  dg.setAttribute('aHairLayer', new THREE.Float32BufferAttribute(dotL, 1));
+  const dots = new THREE.Points(dg, hairDotMat);
+  dots.frustumCulled = false;
+  dots.renderOrder = 4;
+
+  hairGroup.add(lines, dots);
+  bust.add(hairGroup);
 }
 
 // ---------------------------------------------------------------- dispersion particles
@@ -893,12 +1196,12 @@ function buildParticles() {
     bust.remove(particles);
     particles.geometry.dispose();
   }
-  const want = 18000;
+  const want = 7500;
   const pos = [], nor = [], seed = [];
   const p = new THREE.Vector3(), n = new THREE.Vector3();
   const pick = samplerSet();
   let tries = 0;
-  while (pos.length / 3 < want && tries++ < 600000) {
+  while (pos.length / 3 < want && tries++ < 220000) {
     pick().sample(p, n);
     if (p.y < -4.0) continue;
     orientOut(p, n);
@@ -980,9 +1283,9 @@ void main() { gl_FragColor = vec4(mix(cGold, cHot, clamp(vI * 0.6 - 0.35, 0.0, 1
 
 const faceSyn = { mat: synapseMat(C.amber), obj: null, next: 0 };
 const veinSyn = { mat: synapseMat(C.gold), obj: null, next: 0, reach: 1.5 };
-const CORE2 = new THREE.Vector2(0, -0.12);
+const CORE2 = new THREE.Vector2(0, -0.18);
 const NODE2 = new THREE.Vector2(0, -2.35);
-let nodeRest = new THREE.Vector3(0, -2.62, 0.5);
+let nodeRest = new THREE.Vector3(0, -2.35, 0.5);
 
 function growNetwork(roots, opt) {
   const pos = [], dist = [], seed = [], lvl = [];
@@ -1044,13 +1347,18 @@ function buildSynapses() {
     return s && s.n.z > 0.3 ? s.p : null;
   };
   const roots = [];
-  for (let i = 0; i < 26; i++) {
-    const a = (i / 26) * Math.PI * 2 + gauss() * 0.12;
-    roots.push({ x: CORE2.x + gauss() * 0.02, y: CORE2.y + gauss() * 0.02, a, len: 0.38 + rnd() * 0.42 * (0.6 + 0.4 * Math.abs(Math.cos(a))) });
+  // Keep gold synapse web framing her cheekbones, temples & jawline — clear of her nose & closed lips!
+  for (const side of [-1, 1]) {
+    for (let i = 0; i < 8; i++) {
+      const y = -0.58 + (i / 7) * 0.92 + gauss() * 0.04;
+      const x = side * (0.42 + (i % 3) * 0.07);
+      const a = side > 0 ? (gauss() * 0.55 + (y > 0.1 ? 0.65 : -0.35)) : (Math.PI - gauss() * 0.55 - (y > 0.1 ? 0.65 : -0.35));
+      roots.push({ x, y, a, len: 0.24 + rnd() * 0.24 });
+    }
   }
   const face = growNetwork(roots, {
-    surf: faceSurf, step: 0.013, jitter: 0.42, pull: 0.16, branch: 0.11, maxDepth: 4,
-    stop: (x, y) => y < -0.95 || y > 0.55,
+    surf: faceSurf, step: 0.014, jitter: 0.38, pull: 0.14, branch: 0.09, maxDepth: 3,
+    stop: (x, y) => y < -0.95 || y > 0.65 || (Math.abs(x) < 0.24 && y > -0.52 && y < 0.15),
   });
   faceSyn.obj = new THREE.LineSegments(face.g, faceSyn.mat);
   faceSyn.mat.uniforms.uMaxDist.value = Math.max(0.1, face.maxD);
@@ -1226,7 +1534,7 @@ varying float vB; varying float vG;
 void main() {
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
   float depth = -mv.z, c = coc(depth);
-  gl_PointSize = uPx * (0.38 + aSeed * 0.45) * (11.0 / depth) * (1.0 + 0.6 * c) * (1.0 + 1.6 * step(0.99, aSeed));
+  gl_PointSize = uPx * (0.44 + aSeed * 0.48) * (13.5 / depth) * (1.0 + 0.6 * c) * (1.0 + 1.6 * step(0.99, aSeed));
   vB = aB * (0.8 + 0.2 * sin(uTime * (0.6 + aSeed * 2.0) + aSeed * 50.0)) * haze(depth) / (1.0 + c * c * 0.9);
   vG = step(0.985, aSeed) * aB;
   gl_Position = projectionMatrix * mv;
@@ -1377,7 +1685,7 @@ function buildMountains() {
   const sideB = (x) => smooth(0.7, 2.4, Math.abs(x));
   const aspect = Math.max(innerWidth, 1) / Math.max(innerHeight, 1);
   const W = clamp(6.6 * Math.max(aspect, 1.78) + 0.6, 4.91, 13);
-  const range = { z0: -13, z1: 2.5, dx: 0.06, dz: 0.1, H: terrain, bright: sideB, rivers: Math.round((140 * W) / 4.91), minLen: 20 };
+  const range = { z0: -13, z1: 2.5, dx: 0.115, dz: 0.165, H: terrain, bright: sideB, rivers: Math.round((75 * W) / 4.91), minLen: 14 };
   gridRange({ ...range, x0: 0.35, x1: W }, o);
   gridRange({ ...range, x0: -W, x1: -0.35 }, o);
 
@@ -1477,13 +1785,13 @@ function dustLayer(n, box, size, alpha) {
 }
 
 rnd = mulberry32(5);
-dustLayer(1700, [-13, 13, -13, -2], 1.0, 0.55);   // background dust
-fogLayer(-9.5, 26, 15, 0.13, 0.22);               // far fog
-fogLayer(-4.6, 16, 10, 0.08, 0.38);               // mid fog
+dustLayer(900, [-13, 13, -13, -2], 1.15, 0.58);   // background dust
+fogLayer(-9.5, 26, 15, 0.13, 0.22);                // far fog
+fogLayer(-4.6, 16, 10, 0.08, 0.38);                // mid fog
 buildMountains();
 rnd = mulberry32(6);
-dustLayer(420, [-2.6, 2.6, -1.6, 1.6], 0.9, 0.4); // sparks around bust
-dustLayer(240, [-2.6, 2.6, 2.5, 6.5], 2.4, 0.35); // soft foreground dust
+dustLayer(220, [-2.6, 2.6, -1.6, 1.6], 1.0, 0.42); // sparks around bust
+dustLayer(140, [-2.6, 2.6, 2.5, 6.5], 2.5, 0.36);  // soft foreground dust
 
 // ---------------------------------------------------------------- LeePerrySmith.glb smoothing
 // "Infinite, 3D Head Scan" by Lee Perry-Smith (CC BY 3.0, www.triplegangers.com / ir-ltd.net)
@@ -1836,6 +2144,8 @@ async function setBust(geometries) {
   buildSynapses();
   await yieldFrame();
   buildEyes();
+  await yieldFrame();
+  buildHair();
 }
 
 // ---------------------------------------------------------------- software-WebGL check (pacing only; scene unchanged)
@@ -2300,10 +2610,10 @@ function update(dt) {
   U.uEyeGlance.value = eyeAnim.glance;
   U.uEyeError.value = eyeAnim.errorTimer > 0 ? Math.min(1, eyeAnim.errorTimer * 3.0) : 0;
 
-  // Glow sprites follow deformed core (softened slightly so the lightning eyes lead) and chest node
+  // Glow sprites follow deformed core (kept soft so sculpted lips, nose, cheekbones & eyes lead cleanly)
   deformPoint(coreRest, coreHaze.position).add(_coreOff);
   coreHaze.quaternion.copy(camera.quaternion);
-  coreHaze.material.uniforms.uI.value = 0.02 + 0.042 * fx.core;
+  coreHaze.material.uniforms.uI.value = 0.008 + 0.018 * fx.core;
 
   deformPoint(nodeRest, nodeGlow.position).add(_nodeOff);
   nodeGlow.quaternion.copy(camera.quaternion);
@@ -2323,24 +2633,30 @@ function reportStage(stage, progress, extra) {
   notifyParent({ type: 'sentinel-progress', stage, progress, ...extra });
 }
 
+const MH_FEMALE = { url: './models/makehuman_female_bust.glb', scale: 1.06, offsetY: -0.04 };
+
 async function loadDefaultBust() {
   reportStage('model', 0.28);
   let loadedScan = false;
   try {
     const gltf = await Promise.race([
-      new GLTFLoader().loadAsync(LPS.url),
+      new GLTFLoader().loadAsync(MH_FEMALE.url),
       new Promise((_, reject) => setTimeout(() => reject(new Error('Model load timed out')), 11000)),
     ]);
     reportStage('reshaping', 0.52);
     await new Promise((r) => setTimeout(r, 0));
-    const geo = featurelessLPS(gltfGeometry(gltf));
+    const geo = gltfGeometry(gltf);
+    // Uniform scale only — zero narrowing or squeezing! Preserves authentic MakeHuman CC0 young female anatomy.
+    geo.scale(MH_FEMALE.scale, MH_FEMALE.scale, MH_FEMALE.scale);
+    geo.translate(0, MH_FEMALE.offsetY, 0);
+    geo.computeVertexNormals();
     reportStage('particles', 0.68);
     await new Promise((r) => setTimeout(r, 0));
     await setBust([geo]);
-    st.bust = 'scan';
+    st.bust = 'makehuman-female-cc0';
     loadedScan = true;
   } catch (e) {
-    console.warn('Sentinel: head scan unavailable, using procedural bust.', e);
+    console.warn('Sentinel: female bust unavailable, falling back to procedural bust.', e);
     reportStage('reshaping', 0.52);
     await setBust([buildHead(), buildNeck(), buildTorso()]);
     st.bust = 'procedural';

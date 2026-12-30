@@ -25,6 +25,21 @@ export default defineConfig(() => {
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
           }
+          const threeSrc = path.resolve(import.meta.dirname, 'node_modules/three');
+          const threeDst = path.resolve(distDir, 'sentinel-head/vendor/three');
+          if (fs.existsSync(distDir) && fs.existsSync(threeSrc)) {
+            fs.mkdirSync(path.join(threeDst, 'build'), {recursive: true});
+            for (const f of ['three.module.js', 'three.core.js']) {
+              const p = path.join(threeSrc, 'build', f);
+              if (fs.existsSync(p)) fs.cpSync(p, path.join(threeDst, 'build', f), {force: true});
+            }
+            for (const sub of ['postprocessing', 'shaders', 'loaders', 'math', 'utils']) {
+              const sp = path.join(threeSrc, 'examples/jsm', sub);
+              if (fs.existsSync(sp)) {
+                fs.cpSync(sp, path.join(threeDst, 'examples/jsm', sub), {recursive: true, force: true});
+              }
+            }
+          }
         },
       },
     ],
