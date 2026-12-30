@@ -34,6 +34,10 @@ export default function App() {
       root.classList.toggle('dark', dark);
     };
     if (theme === 'system') {
+      if (typeof window.matchMedia !== 'function') {
+        apply(true);
+        return;
+      }
       const mq = window.matchMedia('(prefers-color-scheme: dark)');
       apply(mq.matches);
       const onChange = (e: MediaQueryListEvent) => apply(e.matches);

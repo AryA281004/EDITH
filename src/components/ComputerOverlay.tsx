@@ -38,6 +38,7 @@ export function ComputerOverlay() {
   if (!visiblePhases.has(session.phase)) return null;
 
   const meta = EXECUTION_MODE_META[session.mode];
+  if (!meta) return null;
 
   const handleStop = async () => {
     await fetch('/api/computer/session/stop', {
